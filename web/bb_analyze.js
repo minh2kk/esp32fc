@@ -999,12 +999,15 @@ function analyze(L) {
   for (let a = 0; a < 3; a++) { const col = c[`acc[${a}]`]; if (col) for (let i = 0; i < n; i++) { const v = Math.abs(col[i]); if (v > aMax) aMax = v; } }
   const aRange = aMax > 16.5 ? 32 : 16, aLim = aRange - 0.6;
   let vib = 0, clip = 0;
+  const flagClip = P.ACC_HW_LPF != null && !!c.flags;
   for (let a = 0; a < 3; a++) {
     const col = c[`acc[${a}]`]; if (!col) continue;
     const l = lp1(col, 20, hz); let s = 0, k = 0;
-    for (const [x, y] of runs) for (let i = x; i < y; i++) { const d = col[i] - l[i]; s += d * d; k++; if (Math.abs(col[i]) > aLim) clip++; }
+    for (const [x, y] of runs) for (let i = x; i < y; i++) { const d = col[i] - l[i]; s += d * d; k++; if (!flagClip && Math.abs(col[i]) > aLim) clip++; }
     vib = Math.max(vib, Math.sqrt(s / Math.max(1, k)));
   }
+  // firmware từ 27/10/2026 ghi accel trung bình giữa 2 khung log (không còn thấy đỉnh bão hòa) + cờ 262144 khi accel chạm giới hạn
+  if (flagClip) for (const [x, y] of runs) for (let i = x; i < y; i++) if (c.flags[i] & 262144) clip++;
   metrics.vibG = +vib.toFixed(2); metrics.accClip = clip;
   if (clip > airN * 0.001) find(2, "noise", `Accel bị bão hòa (±${aRange} g)`, `Rung quá mạnh làm accel chạm giới hạn ${clip} lần: độ cao, tư thế bị sai. Cân bằng cánh, thay cánh mẻ, kê đệm chống rung cho FC.`);
   else if (vib > 1.5) find(1, "noise", `Rung accel cao (${vib.toFixed(1)} g RMS)`, "Rung lớn làm độ cao và giữ vị trí kém chính xác. Kiểm tra cánh, ốc motor, đệm chống rung FC.");

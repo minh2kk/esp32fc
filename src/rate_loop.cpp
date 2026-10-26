@@ -80,7 +80,8 @@ FC_HOT void rateLoop(void*) {
   uint32_t statT = nowMs, statN = 0, maxUs = 0;
   uint32_t lastIsr = isrCount; const float samplePeriod = 1.0f / odrHz;
   bool bbChecked = false;
-  uint32_t gyroClipMs = 0, gyroClipWarn = 0, gyroClipN0 = 0;
+  uint32_t gyroClipMs = 0, gyroClipWarn = 0, gyroClipN0 = 0, accClipMs = 0;
+  Vec3 accLog; uint8_t accLogN = 0;   // accel cho blackbox: trung bình các mẫu giữa 2 khung log (chống chồng phổ khi log 1/N mẫu)
   uint32_t staleSinceMs = 0;
   int16_t a16[3], g16[3], t16;
   loadRateConfig(cfg);
@@ -181,7 +182,8 @@ FC_HOT void rateLoop(void*) {
     vibSum[2] += (acc.z - accF.z) * (acc.z - accF.z);
     vibN++;
     // Bão hòa cảm biến (đếm trên giá trị thô): accel ±32 g, gyro ±2000 °/s
-    if (abs(a16[0]) >= 32000 || abs(a16[1]) >= 32000 || abs(a16[2]) >= 32000) gFc.accClip++;
+    if (abs(a16[0]) >= 32000 || abs(a16[1]) >= 32000 || abs(a16[2]) >= 32000) { gFc.accClip++; accClipMs = nowMs | 1; }
+    if (bbOn) { accLog.x += acc.x; accLog.y += acc.y; accLog.z += acc.z; accLogN++; }
     const bool gClip = abs(g16[0]) >= 32600 || abs(g16[1]) >= 32600 || abs(g16[2]) >= 32600;
     if (gClip) { gFc.gyroClip++; gyroClipMs = nowMs; }
     if (nowMs - vibT >= 250 && vibN) {
@@ -309,7 +311,9 @@ FC_HOT void rateLoop(void*) {
       }
       for (int i = 0; i < 4; i++) v[Blackbox::F_MOT + i] = q(motorOut[i], 1000);
       v[Blackbox::F_THR] = q(c.throttle, 1000);
-      v[Blackbox::F_ACC + 0] = q(acc.x, 1000); v[Blackbox::F_ACC + 1] = q(acc.y, 1000); v[Blackbox::F_ACC + 2] = q(acc.z, 1000);
+      { const float k = accLogN ? 1.0f / accLogN : 1.0f; if (!accLogN) accLog = acc;
+        v[Blackbox::F_ACC + 0] = q(accLog.x * k, 1000); v[Blackbox::F_ACC + 1] = q(accLog.y * k, 1000); v[Blackbox::F_ACC + 2] = q(accLog.z * k, 1000);
+        accLog = Vec3{}; accLogN = 0; }
       v[Blackbox::F_ROLL] = q(gAtt.roll, 100); v[Blackbox::F_PITCH] = q(gAtt.pitch, 100); v[Blackbox::F_YAW] = q(gAtt.yaw, 10);
       v[Blackbox::F_ALT] = q(gFc.altEst, 100); v[Blackbox::F_VZ] = q(gFc.vz, 100); v[Blackbox::F_ALT_TGT] = q(gFc.altTarget, 100);
       v[Blackbox::F_VBAT] = q(gBatt.voltage, 100);
@@ -317,7 +321,7 @@ FC_HOT void rateLoop(void*) {
                              ((gFc.activeMask & BOXBIT(BOX_POSHOLD)) ? 64 : 0) | (gFc.airborne ? 128 : 0) | ((gFc.rthState & 7) << 8) |
                              (gFc.landed ? 2048 : 0) | (saturated ? 4096 : 0) | (killed ? 8192 : 0) |
                              (gFc.surface ? 16384 : 0) | (gFc.flowGood ? 32768 : 0) | (gFc.gpsAltValid ? 65536 : 0) |
-                             (nowMs - gyroClipMs < 50 && gyroClipMs ? 131072 : 0);
+                             (nowMs - gyroClipMs < 50 && gyroClipMs ? 131072 : 0) | (nowMs - accClipMs < 50 && accClipMs ? 262144 : 0);
       v[Blackbox::F_POS_N] = q(gFc.posN, 10); v[Blackbox::F_POS_E] = q(gFc.posE, 10);
       v[Blackbox::F_LOOP_US] = (int32_t)lastLoopUs;
       v[Blackbox::F_RF_AGL] = gFc.rfOk ? q(gFc.rfAgl, 100) : -1; v[Blackbox::F_ALT_CTRL] = q(gFc.altCtrl, 100);

@@ -136,7 +136,39 @@ function setConn(state) {
 }
 let retryT = null;
 // ---- Kết nối WebSocket: tự nối lại, phát hiện kết nối "chết im", đo độ trễ ----
-const NET = { host: "", lastRx: 0, rtt: null, rxCount: 0, rxRate: 0, retries: 0, backoff: 500, pingT: null, wdT: null };
+const NET = { host: "", lastRx: 0, rtt: null, rxCount: 0, rxRate: 0, rxBytes: 0, rxBps: 0, retries: 0, backoff: 500, pingT: null, wdT: null };
+// ---- Telemetry nhị phân: FC gửi bảng trường (src/telemetry_fields.h) lúc kết nối, sau đó chỉ gửi số ----
+// Mỗi khung dựng lại đúng đối tượng như JSON trước đây ("att.0" -> m.att[0]), làm tròn theo số lẻ của bảng.
+const TLM = { v: -1, fast: null, full: null };
+function tlmSchema(m) {
+  const parse = str => str.split(",").filter(Boolean).map(x => { const [p, t, d] = x.split(":"), k = p.split("."); return { k: k[0], i: k.slice(1).map(Number), t, m: 10 ** +d }; });
+  TLM.v = m.v; TLM.fast = parse(m.fast); TLM.full = parse(m.full);
+}
+function tlmDecode(buf) {
+  const dv = new DataView(buf), kind = dv.getUint8(0);
+  if (dv.getUint8(1) !== TLM.v) return null;                  // chưa nhận / khác bảng: bỏ khung
+  if (kind === 3) {                                           // phổ gyro: fs + 3 x 64 int16
+    const ax = [0, 1, 2].map(a => Array.from({ length: 64 }, (_, i) => dv.getInt16(6 + (a * 64 + i) * 2, true)));
+    return { t: "fft", fs: Math.round(dv.getFloat32(2, true)), ax };
+  }
+  const sch = kind === 1 ? TLM.fast : kind === 2 ? TLM.full : null;
+  if (!sch) return null;
+  const m = kind === 1 ? { t: "tl", f: 1 } : { t: "tl" };
+  let o = 2;
+  for (const f of sch) {
+    let v;
+    if (f.t === "f") { v = Math.round(dv.getFloat32(o, true) * f.m) / f.m; o += 4; }
+    else if (f.t === "u") { v = dv.getUint32(o, true); o += 4; }
+    else if (f.t === "i") { v = dv.getInt32(o, true); o += 4; }
+    else { v = Math.round(dv.getFloat64(o, true) * f.m) / f.m; o += 8; }
+    const n = f.i.length;
+    if (!n) { m[f.k] = v; continue; }
+    let a = m[f.k] || (m[f.k] = []);
+    for (let j = 0; j < n - 1; j++) a = a[f.i[j]] || (a[f.i[j]] = []);
+    a[f.i[n - 1]] = v;
+  }
+  return m;
+}
 function connect(host) {
   stopDemo();
   clearTimeout(retryT);
@@ -156,9 +188,13 @@ function connect(host) {
     logMsg(`Kết nối WebSocket ${host}${NET.retries ? ` (lần nối lại #${NET.retries})` : ""}`);
     if (document.hidden) send({ cmd: "pause", on: true });
   };
+  ws.binaryType = "arraybuffer";
   ws.onmessage = e => {
     NET.lastRx = performance.now(); NET.rxCount++;
-    try { onMsg(JSON.parse(e.data)); } catch (x) {}
+    try {
+      if (typeof e.data === "string") { NET.rxBytes += e.data.length; const m = JSON.parse(e.data); if (m.t === "tls") tlmSchema(m); else onMsg(m); }
+      else { NET.rxBytes += e.data.byteLength; const m = tlmDecode(e.data); if (m) onMsg(m); }
+    } catch (x) {}
   };
   ws.onerror = () => {};
   ws.onclose = () => { clearTimeout(openTimer); if (S.ws !== ws) return; setConn("off"); stopMotorTest(); scheduleReconnect(); };
@@ -172,7 +208,7 @@ function scheduleReconnect() {
 }
 // Watchdog phía trình duyệt: không có dữ liệu 3 s -> coi như đứt, đóng và nối lại ngay
 setInterval(() => {
-  NET.rxRate = NET.rxCount; NET.rxCount = 0;
+  NET.rxRate = NET.rxCount; NET.rxCount = 0; NET.rxBps = NET.rxBytes; NET.rxBytes = 0;
   if (!S.ws || S.demo || document.hidden) return;
   if (S.ws.readyState === 1 && performance.now() - NET.lastRx > (NET.dl ? 20000 : 3000)) {   // đang tải log: FC nhường băng thông
     logMsg(`Không nhận dữ liệu ${NET.dl ? 20 : 3} s — nối lại`, 1);
@@ -181,7 +217,7 @@ setInterval(() => {
   }
   if (S.ws && S.ws.readyState === 1) S.ws.send(JSON.stringify({ cmd: "ping", c: Math.round(performance.now()) }));
   if (S.conn && !S.demo) {
-    setH($("#pConn"), `<b>Kết nối · ${NET.rxRate} gói/s</b>${NET.rtt != null ? "trễ " + NET.rtt + " ms" : "…"}`);
+    setH($("#pConn"), `<b>Kết nối · ${NET.rxRate} gói/s · ${(NET.rxBps / 1024).toFixed(1)} KB/s</b>${NET.rtt != null ? "trễ " + NET.rtt + " ms" : "…"}`);
   }
 }, 1000);
 // Tab ẩn: xin FC tạm dừng telemetry (tiết kiệm băng thông); hiện lại: tiếp tục hoặc nối lại

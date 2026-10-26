@@ -1,5 +1,6 @@
 // Web GCS: WiFi AP/STA, HTTP (trang nhúng gzip), WebSocket telemetry/lệnh, OTA
 #include "webgcs.h"
+#include "telemetry_fields.h"
 #include <esp_wifi.h>
 #include "config.h"
 #include "state.h"
@@ -60,6 +61,7 @@ static void clFft(uint32_t id, bool on) {
 }
 
 // ------------------------------------------------------------------
+static void sendSchema(AsyncWebSocketClient* c);   // bảng telemetry nhị phân (định nghĩa ở dưới)
 static void sendJson(AsyncWebSocketClient* c, JsonDocument& d) {
   String s; serializeJson(d, s);
   if (c) c->text(s); else ws.textAll(s);
@@ -282,6 +284,7 @@ static void onWsEvent(AsyncWebSocket*, AsyncWebSocketClient* c, AwsEventType typ
     c->keepAlivePeriod(2);                 // ping 2 s/lần để phát hiện client chết
     clAdd(c->id());
     msgPush(0, "GCS #%lu kết nối từ %s", (unsigned long)c->id(), c->remoteIP().toString().c_str());
+    sendSchema(c);
     sendInfo(c);
     sendParams(c);
   } else if (type == WS_EVT_DISCONNECT) {
@@ -381,6 +384,35 @@ void begin() {
 }
 
 // ------------------------------------------------------------------
+// ---- Telemetry nhị phân (xem telemetry_fields.h) ----
+// Khung: [loại 1 B][phiên bản bảng 1 B][các trường theo đúng thứ tự bảng, little-endian, không đệm]
+enum : uint8_t { TLM_KIND_FAST = 1, TLM_KIND_FULL = 2, TLM_KIND_FFT = 3 };
+#define TLM_S(path, t, p, e) path ":" #t ":" #p ","
+static const char TLM_SCHEMA_FAST[] = TLM_FAST(TLM_S);
+static const char TLM_SCHEMA_FULL[] = TLM_FULL(TLM_S);
+#undef TLM_S
+#define TLM_SZ(path, t, p, e) + (sizeof(#t) == 2 && #t[0] == 'd' ? 8 : 4)
+static constexpr int TLM_FAST_MAX = 2 TLM_FAST(TLM_SZ), TLM_FULL_MAX = 2 TLM_FULL(TLM_SZ);
+#undef TLM_SZ
+static uint8_t tlmVer() {           // băm bảng: trình duyệt bỏ khung không khớp bảng đã nhận
+  static uint8_t v = 0;
+  if (!v) { uint32_t h = 2166136261u; for (const char* q : {TLM_SCHEMA_FAST, TLM_SCHEMA_FULL}) for (; *q; q++) h = (h ^ (uint8_t)*q) * 16777619u; v = (uint8_t)(h | 1); }
+  return v;
+}
+struct TlmW {
+  uint8_t* p;
+  void hdr(uint8_t kind) { *p++ = kind; *p++ = tlmVer(); }
+  void f(float v) { memcpy(p, &v, 4); p += 4; }
+  void i(int32_t v) { memcpy(p, &v, 4); p += 4; }
+  void u(uint32_t v) { memcpy(p, &v, 4); p += 4; }
+  void d(double v) { memcpy(p, &v, 8); p += 8; }
+};
+static void sendSchema(AsyncWebSocketClient* c) {
+  String s; s.reserve(sizeof(TLM_SCHEMA_FAST) + sizeof(TLM_SCHEMA_FULL) + 64);
+  s += "{\"t\":\"tls\",\"v\":"; s += tlmVer(); s += ",\"fast\":\""; s += TLM_SCHEMA_FAST; s += "\",\"full\":\""; s += TLM_SCHEMA_FULL; s += "\"}";
+  c->text(s);
+}
+
 static void sendTelemetry() {
   if (ws.count() == 0) return;
   uint16_t ch[16];
@@ -395,84 +427,27 @@ static void sendTelemetry() {
   Blackbox::Status bb; Blackbox::status(bb);
   RangeFlowData rf;
   portENTER_CRITICAL(&gRfMux); rf = gRf; portEXIT_CRITICAL(&gRfMux);
-  // Khung đầy đủ (mọi trường) 1/4 số lần; còn lại là khung nhanh (tư thế, gyro, motor, RC, độ cao, laser…)
-  // Trình duyệt GỘP các khung (khung nhanh chỉ ghi đè trường nó có) -> băng thông giảm ~40%.
+  // Khung đầy đủ (mọi trường) 1/4 số lần; còn lại là khung nhanh. Nhị phân theo bảng telemetry_fields.h:
+  // không còn ~300 lần định dạng số thực bằng snprintf mỗi khung (vài ms CPU core 0), gói nhỏ hơn ~3 lần.
   static uint32_t tick = 0;
-  static char b[4600], fb[1800];
+  static uint8_t b[TLM_FULL_MAX], fb[TLM_FAST_MAX];
   static int nFull = 0;
   bool full = (tick++ & 3) == 0;
   int nFast = 0;
+#define TLM_W(path, t, p, e) w.t(e);
   if (!full) {
-    nFast = snprintf(fb, sizeof(fb),
-      "{\"t\":\"tl\",\"f\":1,\"ms\":%lu,\"att\":[%.2f,%.2f,%.2f],\"gy\":[%.1f,%.1f,%.1f],\"ac\":[%.3f,%.3f,%.3f],"
-      "\"mg\":[%.3f,%.3f,%.3f],\"mh\":%.1f,\"alt\":%.2f,\"vz\":%.2f,\"at\":%.2f,\"ae\":%.2f,\"bc\":%.2f,"
-      "\"rc\":[%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u],\"arm\":%d,\"mode\":%u,\"fs\":%d,\"am\":%lu,"
-      "\"mot\":[%.3f,%.3f,%.3f,%.3f],\"thr\":%.3f,\"sp\":[%.0f,%.0f,%.0f],\"pid\":[%.3f,%.3f,%.3f],\"ff\":[%.3f,%.3f,%.3f],\"dg\":[%.1f,%.1f,%.1f],"
-      "\"az\":[%.3f,%.2f,%.2f,%.3f,%d,%d],\"actl\":%.2f,\"rfq\":[%.3f,%d,%d,%.3f],\"flq\":[%.2f,%.2f],\"cal\":[%u,%.2f,%u,%lu]}",
-      (unsigned long)millis(), gAtt.roll, gAtt.pitch, gAtt.yaw,
-      gImu.gyro.x, -gImu.gyro.y, -gImu.gyro.z, gImu.acc.x, gImu.acc.y, gImu.acc.z,
-      gMag.raw.x, gMag.raw.y, gMag.raw.z, gMag.heading,
-      gBaro.alt, gFc.vz, gFc.altTarget, gFc.altEst, gFc.baroCorr,
-      ch[0], ch[1], ch[2], ch[3], ch[4], ch[5], ch[6], ch[7], ch[8], ch[9], ch[10], ch[11], ch[12], ch[13], ch[14], ch[15],
-      gFc.armed, gFc.mode, gFc.failsafe, (unsigned long)gFc.activeMask,
-      gFc.motor[0], gFc.motor[1], gFc.motor[2], gFc.motor[3], gFc.throttle,
-      gFc.rateSp[0], gFc.rateSp[1], gFc.rateSp[2], gFc.pidOut[0], gFc.pidOut[1], gFc.pidOut[2],
-      gFc.ffOut[0], gFc.ffOut[1], gFc.ffOut[2], gFc.dGain[0], gFc.dGain[1], gFc.dGain[2],
-      gFc.altInnovSd, gFc.accZ, gFc.accZSp, gFc.battComp, gFc.vibClip ? 1 : 0, gFc.gndEffect ? 1 : 0, gFc.altCtrl,
-      rf.distM, rf.distOk, gFc.rfOk, gFc.rfAgl, gFc.flowVx, gFc.flowVy,
-      gCal.mode, gCal.progress, gCal.acc6Done, (unsigned long)gCal.magSamples);
-    if (nFast <= 0 || nFast >= (int)sizeof(fb)) return;
+    TlmW w{fb}; w.hdr(TLM_KIND_FAST);
+    TLM_FAST(TLM_W)
+    nFast = w.p - fb;
   }
-  int n = !full ? 0 : snprintf(b, sizeof(b),
-    "{\"t\":\"tl\",\"ms\":%lu,\"att\":[%.2f,%.2f,%.2f],\"gy\":[%.1f,%.1f,%.1f],\"ac\":[%.3f,%.3f,%.3f],"
-    "\"ar\":[%.3f,%.3f,%.3f],\"mg\":[%.3f,%.3f,%.3f],\"mc\":[%.3f,%.3f,%.3f],\"mh\":%.1f,\"myr\":%.2f,"
-    "\"alt\":%.2f,\"vz\":%.2f,\"at\":%.2f,\"bp\":%.0f,\"bT\":%.1f,"
-    "\"gps\":[%d,%d,%.7f,%.7f,%.1f,%.1f,%.0f,%.2f,%lu],\"gpx\":[%lu,%lu,%lu,%lu,%u,%lu],"
-    "\"rc\":[%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u],\"lnk\":[%d,%d,%u,%d],"
-    "\"bat\":[%.2f,%u,%.0f,%d,%d],\"arm\":%d,\"mode\":%u,\"fs\":%d,\"blk\":%lu,"
-    "\"mot\":[%.3f,%.3f,%.3f,%.3f],\"thr\":%.3f,\"loop\":[%.0f,%lu,%lu,%.0f,%lu,%lu],\"st\":%lu,\"imT\":%.1f,"
-    "\"cal\":[%u,%.2f,%u,%lu],\"sp\":[%.0f,%.0f,%.0f],\"pid\":[%.3f,%.3f,%.3f],\"ff\":[%.3f,%.3f,%.3f],\"dg\":[%.1f,%.1f,%.1f],\"tpa\":%.2f,\"ag\":%.2f,\"pon\":%d,\"bx\":%lu,\"am\":%lu,\"hov\":%.3f,\"hl\":%d,\"ae\":%.2f,\"ab\":%.2f,\"bc\":%.2f,\"bcok\":%d,\"vib\":[%.1f,%.1f,%.1f],\"clip\":%lu,\"lnd\":%d,\"nav\":[%lu,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.1f,%.0f,%lu,%.2f],\"dn\":[[%.0f,%.0f,%.0f],[%.0f,%.0f,%.0f],[%.0f,%.0f,%.0f]],\"bb\":[%u,%lu,%lu,%lu,%lu,%.0f,%.0f,%lu,%lu],\"rth\":[%u,%u,%.1f,%d],\"az\":[%.3f,%.2f,%.2f,%.3f,%d,%d],\"rf\":[%d,%u,%lu,%lu,%lu,%lu,%.0f,%.0f,%.3f,%d,%u,%u,%d,%.3f,%.2f,%d,%lu,%lu,%d,%d,%d],\"fl\":[%.3f,%.3f,%d,%u,%u,%u,%d,%.2f,%.2f,%lu,%d,%lu,%.2f],\"actl\":%.2f,\"lt\":[%.1f,%.1f,%.1f,%.1f,%.1f,%.0f,%lu],\"osc\":[%.3f,%.3f,%.3f,%.3f,%.1f],\"auto\":[%u,%.2f],\"atn\":[%u,%u,%u,%.3f,%d,%d,%d],\"mt\":%d,\"heap\":%lu,"
-    "\"x\":[%u,%.0f,%u,%lu,%.0f,%.2f,%.2f,%d,%.0f,%.1f,%.1f,%u,%u,%u,%u,%.1f,%d,%.1f,%.1f,%.1f,%.1f,%d,%lu,%lu,%d,%d,%d]}",
-    (unsigned long)millis(), gAtt.roll, gAtt.pitch, gAtt.yaw,
-    gImu.gyro.x, -gImu.gyro.y, -gImu.gyro.z, gImu.acc.x, gImu.acc.y, gImu.acc.z,
-    gImu.accRaw.x, gImu.accRaw.y, gImu.accRaw.z,
-    gMag.raw.x, gMag.raw.y, gMag.raw.z, gMag.cal.x, gMag.cal.y, gMag.cal.z, gMag.heading, gMag.yawRatio,
-    gBaro.alt, gFc.vz, gFc.altTarget, gBaro.pressPa, gBaro.tempC,
-    gGps.fix, gGps.sats, gGps.lat, gGps.lon, gGps.alt, gGps.speed, gGps.course, gGps.hdop, (unsigned long)gGps.baud,
-    (unsigned long)gGps.bytesPerSec, (unsigned long)gGps.nmeaOk, (unsigned long)gGps.nmeaFail, (unsigned long)gGps.ubxOk,
-    gGps.fixType, (unsigned long)gGps.bytes,
-    ch[0], ch[1], ch[2], ch[3], ch[4], ch[5], ch[6], ch[7], ch[8], ch[9], ch[10], ch[11], ch[12], ch[13], ch[14], ch[15],
-    gRc.link, gRc.rssi, gRc.lq, gRc.snr,
-    gBatt.voltage, gBatt.cells, gBatt.pct, gBatt.warn, gBatt.crit,
-    gFc.armed, gFc.mode, gFc.failsafe, (unsigned long)gFc.armBlock,
-    gFc.motor[0], gFc.motor[1], gFc.motor[2], gFc.motor[3], gFc.throttle,
-    gFc.loopHz, (unsigned long)gFc.loopUs, (unsigned long)gFc.loopMaxUs,
-    gFc.attHz, (unsigned long)gFc.attUs, (unsigned long)gFc.attMaxUs, (unsigned long)st, gImu.tempC,
-    gCal.mode, gCal.progress, gCal.acc6Done, (unsigned long)gCal.magSamples,
-    gFc.rateSp[0], gFc.rateSp[1], gFc.rateSp[2], gFc.pidOut[0], gFc.pidOut[1], gFc.pidOut[2],
-    gFc.ffOut[0], gFc.ffOut[1], gFc.ffOut[2], gFc.dGain[0], gFc.dGain[1], gFc.dGain[2], gFc.tpa, gFc.antiGrav, (gFc.pidOn ? 1 : 0) | (gFc.airborne ? 2 : 0),
-    (unsigned long)gFc.boxMask, (unsigned long)gFc.activeMask, gFc.hoverEst, gFc.hoverLearned ? 1 : 0, gFc.altEst, gFc.accBias, gFc.baroCorr, gFc.gpsAltOk ? 1 : 0,
-    gFc.vib[0], gFc.vib[1], gFc.vib[2], (unsigned long)gFc.accClip, (gFc.landed ? 1 : 0) | (gFc.fsCtrlDescent ? 2 : 0),
-    (unsigned long)gFc.navFlags, gFc.posN, gFc.posE, gFc.velN, gFc.velE, gFc.tgtN, gFc.tgtE, gGps.hAcc, gFc.homeDist, gFc.homeBrg, (unsigned long)gFc.navGlitch, gGps.sAcc,
-    gFc.dynHz[0][0], gFc.dynHz[0][1], gFc.dynHz[0][2], gFc.dynHz[1][0], gFc.dynHz[1][1], gFc.dynHz[1][2], gFc.dynHz[2][0], gFc.dynHz[2][1], gFc.dynHz[2][2],
-    bb.state, (unsigned long)bb.used, (unsigned long)bb.cap, (unsigned long)bb.saved, (unsigned long)bb.savePct, bb.seconds, bb.savedSec, (unsigned long)bb.flights, (unsigned long)bb.unsaved,
-    gFc.rthState, gFc.rthWhy, gFc.rthTgtAlt, gFc.rthByFs ? 1 : 0,
-    gFc.altInnovSd, gFc.accZ, gFc.accZSp, gFc.battComp, gFc.vibClip ? 1 : 0, gFc.gndEffect ? 1 : 0,
-    rf.link, rf.proto, (unsigned long)rf.baud, (unsigned long)rf.bps, (unsigned long)rf.fps, (unsigned long)rf.crcErr, rf.distHz, rf.flowHz,
-    rf.distM, rf.distOk, rf.strength, rf.precision, gFc.rfOk, gFc.rfAgl, gFc.rfVz, gFc.surface, (unsigned long)gFc.rfSteps, (unsigned long)gFc.rfSpikes,
-    rf.scanning, rf.hb, rf.present,
-    rf.flowX, rf.flowY, rf.flowOk, rf.flowQ, rf.flowUnit, (unsigned)PRM(FLOW_CAL_UNIT), gFc.flowGood, gFc.flowVx, gFc.flowVy, (unsigned long)gFc.flowRejects,
-    gFc.flowCal, (unsigned long)gFc.flowCalN, gFc.flowCalRate, gFc.altCtrl,
-    gFc.loopStage[0], gFc.loopStage[1], gFc.loopStage[2], gFc.loopStage[3], gFc.loopStage[4], gFc.loopCpuMax, (unsigned long)gFc.imuMiss,
-    gFc.dRms[0], gFc.pRms[0], gFc.dRms[1], gFc.pRms[1], gFc.satPct,
-    gFc.afState, gFc.afTgt, gFc.atState, gFc.atAxis, gFc.atProg, gFc.atAmp,
-    Flight::atuneReport().have, Flight::atuneReport().applied, Flight::atuneReport().saved,
-    gMotorTest.active, (unsigned long)ESP.getFreeHeap(),
-    gFc.safetyAct, gFc.battRemainS, gFc.crashWhy, (unsigned long)gFc.crashCount, gFc.thrNotchHz, gFc.windN, gFc.windE, gFc.windOk ? 1 : 0,
-    gFc.magMotPct, gFc.tcGyroRange, gFc.tcBaroRange, gFc.navMode, gFc.misIdx, gFc.misN, gFc.misState, gFc.misDist, gFc.headless ? 1 : 0,
-    gFc.orbitR, gFc.orbitV, gFc.cruiseV, gFc.followDist, Mavlink::connected() ? 1 : 0, (unsigned long)Mavlink::txCount(), (unsigned long)Mavlink::rxCount(),
-    Motors::mapValid() ? 1 : 0, (int)PRM(BEEP_EN), (int)Motors::proto());
-  if (full) { if (n <= 0 || n >= (int)sizeof(b)) return; nFull = n; }
+  int n = 0;
+  if (full) {
+    TlmW w{b}; w.hdr(TLM_KIND_FULL);
+    TLM_FULL(TLM_W)
+    n = w.p - b;
+  }
+#undef TLM_W
+  if (full) nFull = n;
 
   // Gửi riêng từng client: một client chậm/chết không làm dừng client khác
   Cl list[MAX_CL];
@@ -488,7 +463,7 @@ static void sendTelemetry() {
     c.cnt = 0;
     if (ws.availableForWrite(c.id)) {
       bool sendFull = c.pendFull && nFull > 0;
-      if (sendFull) { ws.text(c.id, b, nFull); c.pendFull = false; } else ws.text(c.id, fb, nFast);
+      if (sendFull) { ws.binary(c.id, b, nFull); c.pendFull = false; } else ws.binary(c.id, fb, nFast);
       tlmSent++;
       c.fullSince = 0;
       if (++c.ok > 60 && c.div > 1) { c.div--; c.ok = 0; }
@@ -518,19 +493,14 @@ static void sendFft() {
   bool any = false;
   for (auto& c : list) any |= c.id && c.fft && !c.paused;
   if (!any) return;
-  static char b[1400];
+  // Nhị phân: [3][phiên bản][fs float32][3 trục x 64 int16 (dB x1)] = 390 byte (JSON cũ ~900 byte + 200 lần snprintf)
+  static uint8_t b[2 + 4 + 3 * 64 * 2];
   static float sp[3][64];
   float fs = 0;
   for (int a = 0; a < 3; a++) if (!Flight::dynSpectrum(a, sp[a], 64, fs)) return;
-  int n = snprintf(b, sizeof(b), "{\"t\":\"fft\",\"fs\":%.0f,\"ax\":[", fs);
-  for (int a = 0; a < 3; a++) {
-    n += snprintf(b + n, sizeof(b) - n, a ? ",[" : "[");
-    for (int i = 0; i < 64 && n < (int)sizeof(b) - 16; i++) n += snprintf(b + n, sizeof(b) - n, i ? ",%d" : "%d", (int)lrintf(sp[a][i]));
-    n += snprintf(b + n, sizeof(b) - n, "]");
-  }
-  n += snprintf(b + n, sizeof(b) - n, "]}");
-  if (n >= (int)sizeof(b) - 1) return;
-  for (auto& c : list) if (c.id && c.fft && !c.paused && ws.availableForWrite(c.id)) ws.text(c.id, b, n);
+  b[0] = TLM_KIND_FFT; b[1] = tlmVer(); memcpy(b + 2, &fs, 4);
+  for (int a = 0; a < 3; a++) for (int i = 0; i < 64; i++) { int16_t v = (int16_t)lrintf(constrain(sp[a][i], -32000.0f, 32000.0f)); memcpy(b + 6 + (a * 64 + i) * 2, &v, 2); }
+  for (auto& c : list) if (c.id && c.fft && !c.paused && ws.availableForWrite(c.id)) ws.binary(c.id, b, sizeof(b));
 }
 
 void loop() {
