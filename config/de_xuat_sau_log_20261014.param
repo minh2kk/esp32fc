@@ -1,0 +1,19 @@
+# Đề xuất sau khi phân tích blackbox 14/10/2026 (dao động ~75 Hz do D, ESC PWM 400 Hz)
+# Nạp: Web GCS -> Tham số -> "Nạp .param" -> kiểm tra -> Ghi -> Lưu flash.
+# ESC chỉ nhận PWM (đã thử: DShot, OneShot125 không chạy) -> 4 = PWM đồng bộ (xung PWM chuẩn, phát ngay khi
+# có lệnh mới, bớt ~1,25 ms trễ). Cần khởi động lại FC. Thử motor (đã tháo cánh) trước khi bay;
+# ESC không nhận thì đặt PWM_RATE thấp hơn (200) hoặc quay về ESC_PROTO 0.
+ESC_PROTO,4
+PWM_RATE,400
+# Roll: D 35 -> 20 (D đang lớn gần gấp đôi P), P tăng nhẹ
+RATE_RLL_P,26
+RATE_RLL_I,45
+RATE_RLL_D,20
+RATE_RLL_DMIN,15
+RATE_RLL_F,50
+# Pitch
+RATE_PIT_P,28
+RATE_PIT_I,48
+RATE_PIT_D,20
+RATE_PIT_DMIN,15
+RATE_PIT_F,50

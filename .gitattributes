@@ -1,0 +1,5 @@
+# Mọi file văn bản lưu LF trong repo và khi checkout (Windows không đổi sang CRLF -> không báo "sửa" cả dự án)
+* text=auto eol=lf
+*.bin binary
+*.bbl binary
+*.png binary

@@ -1,0 +1,596 @@
+<title>ESP32-S3 Ground Station</title>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="stylesheet" href="style.css">
+
+<div class="top">
+  <div class="brand"><i id="connDot"></i>ESP32 FC</div>
+  <div class="pills" role="status" aria-label="Trạng thái">
+    <span class="pill" id="pConn"><b>Kết nối</b>Chưa nối</span>
+    <span class="pill" id="pArm"><b>Động cơ</b>—</span>
+    <span class="pill" id="pMode"><b>Chế độ</b> —</span>
+    <span class="pill" id="pBat"><b>Pin</b> —</span>
+    <span class="pill" id="pGps"><b>GPS</b> —</span>
+    <span class="pill" id="pRc"><b>Sóng RC</b> —</span>
+    <span class="pill" id="pLoop"><b>Vòng lặp</b> —</span>
+  </div>
+  <div class="actions"><button class="btn" id="btnTheme" title="Đổi giao diện sáng/tối">Sáng/Tối</button>
+  <button class="btn pri" id="btnConn">Kết nối</button></div>
+</div>
+
+<div class="shell">
+<nav class="rail" id="rail">
+  <button data-page="data" class="act"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M3 13l9-3 9 3"/></svg>Bay</button>
+  <button data-page="mis"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 21s-7-6.2-7-12a7 7 0 0 1 14 0c0 5.8-7 12-7 12z"/><circle cx="12" cy="9" r="2.5"/></svg>Nhiệm vụ</button>
+  <button data-page="setup"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>Thiết lập</button>
+  <button data-page="tune"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 17c3 0 3-10 6-10s3 10 6 10 3-6 6-6"/></svg>Tuning</button>
+  <button data-page="params"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6h16M4 12h16M4 18h10"/></svg>Tham số</button>
+  <button data-page="graph"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3v18h18"/><path d="M7 14l4-4 3 3 5-6"/></svg>Đồ thị</button>
+  <button data-page="bb"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 15l3-4 3 2 4-5"/></svg>Blackbox</button>
+  <button data-page="system"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="5" width="14" height="14" rx="2"/><path d="M9 1v4M15 1v4M9 19v4M15 19v4M1 9h4M1 15h4M19 9h4M19 15h4"/></svg>Hệ thống</button>
+</nav>
+
+<main>
+<!-- ================= FLIGHT DATA ================= -->
+<section class="page act" id="pg-data">
+  <div id="demoBanner" class="banner info" hidden>Đang chạy <b>chế độ mô phỏng</b>: dữ liệu là giả lập để xem thử giao diện. Mở từ ESP32 (http://192.168.4.1) trang sẽ tự kết nối với máy bay thật.</div>
+  <div class="fd">
+    <div class="grid">
+      <div class="panel" style="padding:0;overflow:hidden">
+        <div class="hudwrap" style="border:0;border-radius:0"><canvas id="hud"></canvas></div>
+        <div class="tiles readouts">
+          <div class="tile"><div class="l">Độ cao</div><div class="v" id="tAlt">—<small>m</small></div></div>
+          <div class="tile"><div class="l">Vận tốc đứng</div><div class="v" id="tVz">—<small>m/s</small></div></div>
+          <div class="tile"><div class="l">Tốc độ GPS</div><div class="v" id="tSpd">—<small>m/s</small></div></div>
+          <div class="tile"><div class="l">Hướng</div><div class="v" id="tHdg">—<small>°</small></div></div>
+          <div class="tile"><div class="l">Pin</div><div class="v" id="tBat">—<small>V</small></div></div>
+          <div class="tile"><div class="l">Cell</div><div class="v" id="tCell">—<small>V</small></div></div>
+          <div class="tile"><div class="l">Link LQ</div><div class="v" id="tLq">—<small>%</small></div></div>
+          <div class="tile"><div class="l">RSSI</div><div class="v" id="tRssi">—<small>dBm</small></div></div>
+          <div class="tile" title="Thời gian bay còn lại tới BATT_CRIT, ước lượng theo tốc độ sụt áp"><div class="l">Bay còn</div><div class="v" id="tRem">—<small>s</small></div></div>
+          <div class="tile" title="Ước lượng khi bay qua lại vài hướng"><div class="l">Gió</div><div class="v" id="tWind">—<small>m/s</small></div></div>
+        </div>
+        <div class="banner small" id="safeBan" hidden style="margin:0 12px 12px"></div>
+      </div>
+      <div class="grid g2">
+        <div class="panel"><h3>Vị trí <a class="small" id="gmap" href="#" target="_blank" rel="noopener">Mở bản đồ ↗</a></h3>
+          <div class="cv mid"><canvas id="posCv"></canvas></div>
+          <div class="small muted" id="posTxt">Chưa có GPS fix</div>
+        </div>
+        <div class="panel"><h3>Thông báo <button class="btn small" id="clrLog">Xóa</button></h3>
+          <div class="log" id="log"></div>
+        </div>
+      </div>
+    </div>
+    <div class="grid">
+      <div class="panel"><h3>Trước khi ARM <button class="btn small" data-baro0 title="Đặt độ cao hiện tại làm mốc 0 m (chỉ khi DISARM)">Đặt độ cao 0 m</button></h3><div class="prearm" id="prearm"></div></div>
+      <div class="panel"><h3>Điều hướng GPS <span class="pill" id="navPill">—</span></h3>
+        <div class="prearm" id="navChk"></div>
+        <dl class="kv" style="margin-top:10px">
+          <dt>Cách home</dt><dd id="nHome">—</dd>
+          <dt>Vận tốc ngang</dt><dd id="nVel">—</dd>
+          <dt>Lệch mục tiêu</dt><dd id="nErr">—</dd>
+          <dt>GPS nhảy bị loại</dt><dd id="nGl">—</dd>
+          <dt>RTH</dt><dd id="nRth">—</dd>
+          <dt>Tự động</dt><dd id="nAuto">—</dd>
+        </dl>
+      </div>
+      <div class="panel"><h3>Động cơ <span class="pill" id="pidState">PID —</span></h3><div class="small muted" id="pidHint" style="margin-bottom:8px"></div><div class="grid" id="motBars" style="gap:6px"></div></div>
+    </div>
+  </div>
+</section>
+
+<!-- ================= MISSION ================= -->
+<section class="page" id="pg-mis">
+  <h2 class="pt">Nhiệm vụ & dẫn đường tự động</h2>
+  <p class="lead">Các chế độ chạy trên nền POSHOLD (cần GPS + la bàn, hoặc flow cho ORBIT/CRUISE) và chỉ bật khi đã cất cánh. Gán công tắc ở <b>Thiết lập → Chế độ</b>: <b>MISSION</b> bay lần lượt các điểm dưới đây, <b>ORBIT</b> bay vòng quanh điểm trước mũi, <b>CRUISE</b> giữ hướng và tốc độ, <b>FOLLOW</b> bám theo người, <b>HEADLESS</b> lái theo hướng lúc ARM. RTH, failsafe và hạ khẩn luôn được ưu tiên; khi bị chen ngang, phải gạt công tắc tắt rồi bật lại mới chạy tiếp.</p>
+  <div class="grid g2" style="align-items:start">
+    <div class="panel"><h3>Bản đồ <span class="row"><button class="btn small" id="wpFit">Vừa khung</button></span></h3>
+      <div class="cv sq"><canvas id="misCv" style="touch-action:none;cursor:crosshair"></canvas></div>
+      <div class="small muted" id="misHint" style="margin-top:6px">Bấm vào chỗ trống để thêm điểm, kéo điểm để di chuyển. Lưới 10 m; gốc là home (hoặc vị trí máy khi chưa có home).</div>
+    </div>
+    <div class="grid" style="align-content:start">
+      <div class="panel"><h3>Điểm bay <span class="pill" id="misPill">—</span></h3>
+        <div class="tbl-wrap"><table class="pidt"><thead><tr><th>#</th><th class="num">Vĩ độ</th><th class="num">Kinh độ</th><th class="num">Cao (m)</th><th class="num">Chờ (s)</th><th>Hạ</th><th></th></tr></thead><tbody id="wpTbl"></tbody></table></div>
+        <div class="row" style="margin-top:10px"><button class="btn" id="wpAddHere">+ Vị trí máy</button><button class="btn" id="wpClear">Xóa hết</button><span class="sp"></span><button class="btn" id="wpGet">Tải từ FC</button><button class="btn pri" id="wpSend">Gửi lên FC</button></div>
+        <div class="small muted" id="wpStat" style="margin-top:8px">Chưa tải mission từ FC</div>
+      </div>
+      <div class="panel"><h3>Trạng thái dẫn đường</h3>
+        <dl class="kv"><dt>Chế độ</dt><dd id="msMode">—</dd><dt>Điểm hiện tại</dt><dd id="msIdx">—</dd><dt>Cách điểm</dt><dd id="msDist">—</dd>
+          <dt>Orbit</dt><dd id="msOrb">—</dd><dt>Cruise</dt><dd id="msCru">—</dd><dt>Cách người (follow)</dt><dd id="msFol">—</dd></dl>
+      </div>
+      <div class="panel"><h3>Follow-me <span class="pill" id="folPill">Tắt</span></h3>
+        <p class="small muted" style="margin:0 0 8px">FC cần vị trí người ít nhất 1 lần/giây (mất quá 3 s: máy dừng lại giữ vị trí). Nguồn: <b>QGroundControl</b> trên điện thoại (FOLLOW_TARGET qua MAVLink) hoặc nút dưới đây gửi GPS của điện thoại đang mở trang này.</p>
+        <div class="row"><button class="btn" id="folGo">Gửi GPS điện thoại</button><span class="small tnum" id="folTxt"></span></div>
+        <div class="banner small" id="folWarn" hidden style="margin-top:8px"></div>
+      </div>
+      <div class="panel"><h3>QGroundControl / Mission Planner <span class="pill" id="mavPill">—</span></h3>
+        <p class="small muted" style="margin:0">Kết nối điện thoại / máy tính vào WiFi của FC, mở QGroundControl: FC tự xuất hiện (UDP 14550). Xem tư thế, bản đồ, pin, thông báo; đọc/ghi tham số; nạp / tải mission (độ cao <b>Relative</b>; lệnh Takeoff / DO_* được bỏ qua). ARM từ QGC bị từ chối — chỉ ARM bằng công tắc.</p>
+        <dl class="kv" style="margin-top:8px"><dt>Gói gửi / nhận</dt><dd id="mavCnt">—</dd></dl>
+      </div>
+      <div class="panel"><h3>Tham số</h3><div id="misParams"></div>
+        <div class="row" style="margin-top:10px"><button class="btn pri" data-act="write">Ghi</button><button class="btn" data-act="save">Lưu flash</button></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ================= SETUP ================= -->
+<section class="page" id="pg-setup">
+  <h2 class="pt">Thiết lập phần cứng</h2>
+  <div class="sub" id="setupSub" data-pfx="sp-">
+    <button data-sp="sens" class="act">Cảm biến</button>
+    <button data-sp="acc">Accel</button>
+    <button data-sp="mag">La bàn</button>
+    <button data-sp="rc">Bộ thu RC</button>
+    <button data-sp="modes">Chế độ</button>
+    <button data-sp="motor">Động cơ & ESC</button>
+    <button data-sp="batt">Pin & Failsafe</button>
+    <button data-sp="rf">Laser & Flow</button>
+  </div>
+
+  <div class="spane act" id="sp-sens">
+    <div class="grid g2">
+      <div class="panel"><h3>Trạng thái cảm biến <button class="btn small" id="btnI2c">Quét I2C</button></h3>
+        <div class="tbl-wrap"><table><thead><tr><th>Thiết bị</th><th>Bus / chân</th><th>Trạng thái</th><th class="num">Giá trị</th></tr></thead>
+        <tbody id="sensTbl"></tbody></table></div>
+        <div class="small muted" id="i2cRes" style="margin-top:8px"></div>
+      </div>
+      <div class="panel"><h3>Hướng lắp đặt (kiểm tra trực quan)</h3>
+        <div class="cv mid"><canvas id="quad3d"></canvas></div>
+        <p class="small muted">Nghiêng máy sang phải: roll phải dương. Ngóc mũi lên: pitch dương. Mô hình phải nghiêng giống máy thật; nếu ngược, chỉnh <span class="mono">IMU_ALIGN</span> / <span class="mono">IMU_FLIP</span>.</p>
+        <div class="row">
+          <label class="small">IMU_ALIGN <select data-p="IMU_ALIGN" id="selAlign"><option value="0">0°</option><option value="1">90°</option><option value="2">180°</option><option value="3">270°</option></select></label>
+          <label class="chk small"><input type="checkbox" data-p="IMU_FLIP"> Lắp úp ngược</label>
+          <span class="sp"></span>
+          <button class="btn" id="btnGyroCal">Hiệu chuẩn gyro</button>
+        </div>
+      </div>
+    </div>
+      <div class="panel" style="margin-top:12px"><h3>Chẩn đoán GPS (UART2: GPIO15 ← TX GPS, GPIO16 → RX GPS)</h3>
+        <div class="banner info small" id="gpsVerdict">Chưa có dữ liệu</div>
+        <dl class="kv" style="grid-template-columns:repeat(auto-fit,minmax(150px,auto) minmax(90px,1fr))">
+          <dt>Byte nhận / giây</dt><dd id="gBps">—</dd><dt>Baud đang thử</dt><dd id="gBaud">—</dd>
+          <dt>Câu NMEA đúng / lỗi</dt><dd id="gNmea">—</dd><dt>Gói UBX đúng</dt><dd id="gUbx">—</dd>
+          <dt>Kiểu fix</dt><dd id="gFix">—</dd><dt>Vệ tinh · DOP</dt><dd id="gSat">—</dd>
+          <dt>Vĩ độ, kinh độ</dt><dd id="gPos">—</dd><dt>Độ cao MSL · tốc độ</dt><dd id="gAlt">—</dd>
+        </dl>
+      </div>
+  </div>
+
+  <div class="spane" id="sp-acc">
+    <p class="lead">Hiệu chuẩn 6 mặt dùng để bù sai số offset và hệ số của accelerometer. Đặt máy đứng yên trên từng mặt, chờ 1 giây rồi bấm Chụp. Sau đó làm Level để khai báo mặt phẳng bay.</p>
+    <div class="grid g2">
+      <div class="panel"><h3>Accel 6 mặt <span class="row"><button class="btn pri" id="btnAcc6">Bắt đầu</button><button class="btn" id="btnCalCancel">Hủy</button></span></h3>
+        <div class="pos6" id="pos6"></div>
+        <div class="prog" style="margin-top:10px"><i id="accProg"></i></div>
+      </div>
+      <div class="panel"><h3>Level (mặt phẳng bay)</h3>
+        <p class="small muted">Đặt máy trên mặt phẳng nằm ngang như lúc cất cánh rồi bấm. Kết quả lưu vào TRIM_ROLL / TRIM_PITCH.</p>
+        <button class="btn pri" id="btnLevel">Hiệu chuẩn Level</button>
+        <dl class="kv" style="margin-top:12px">
+          <dt>Accel thô X/Y/Z (g)</dt><dd id="accRaw">—</dd>
+          <dt>Accel đã hiệu chuẩn</dt><dd id="accCal">—</dd>
+          <dt>|a| (≈ 1,000 khi đứng yên)</dt><dd id="accMag">—</dd>
+          <dt>Roll / Pitch</dt><dd id="accAtt">—</dd>
+        </dl>
+      </div>
+    </div>
+  </div>
+
+  <div class="spane" id="sp-mag">
+    <p class="lead">Bấm Bắt đầu, xoay máy chậm theo mọi hướng sao cho các chấm phủ kín cả ba vòng tròn, rồi bấm Hoàn tất. Thực hiện xa vật kim loại và dây điện lớn.</p>
+    <div class="grid g2">
+      <div class="panel"><h3>Mẫu từ trường <span class="row"><button class="btn pri" id="btnMagStart">Bắt đầu</button><button class="btn" id="btnMagFin">Hoàn tất</button></span></h3>
+        <div class="grid g3" style="grid-template-columns:repeat(3,1fr);gap:6px">
+          <div><div class="cv sq"><canvas id="magXY"></canvas></div><div class="small muted" style="text-align:center">X–Y</div></div>
+          <div><div class="cv sq"><canvas id="magXZ"></canvas></div><div class="small muted" style="text-align:center">X–Z</div></div>
+          <div><div class="cv sq"><canvas id="magYZ"></canvas></div><div class="small muted" style="text-align:center">Y–Z</div></div>
+        </div>
+        <div class="small tnum" id="magStat" style="margin-top:8px">—</div>
+      </div>
+      <div class="panel"><h3>Hướng & lắp đặt</h3>
+        <dl class="kv">
+          <dt>Hướng la bàn (bù nghiêng)</dt><dd id="magHdg">—</dd>
+          <dt>Hướng AHRS</dt><dd id="ahrsHdg">—</dd>
+          <dt>Từ trường thô (G)</dt><dd id="magRaw">—</dd>
+          <dt>|B| đã hiệu chuẩn (G)</dt><dd id="magNorm">—</dd>
+        </dl>
+        <div class="row" style="margin-top:12px">
+          <label class="small">MAG_ALIGN <select data-p="MAG_ALIGN"><option value="0">0°</option><option value="1">90°</option><option value="2">180°</option><option value="3">270°</option></select></label>
+          <label class="chk small"><input type="checkbox" data-p="MAG_FLIP"> Úp ngược</label>
+          <label class="chk small"><input type="checkbox" data-p="MAG_ENABLE"> Dùng la bàn</label>
+          <label class="small">Từ thiên <input type="number" step="0.1" style="width:80px" data-p="MAG_DECL">°</label>
+        </div>
+        <p class="small muted">Quay mũi máy về hướng Bắc theo la bàn điện thoại: hướng la bàn phải gần 0°. Quay sang Đông: gần 90°.</p>
+        <div class="banner small" id="magDir" style="margin-top:10px">Kiểm tra chiều quay: xoay máy nằm phẳng theo chiều kim đồng hồ vài vòng.</div>
+      </div>
+      <div class="panel"><h3>Hiệu chuẩn ellipsoid (soft-iron)</h3>
+        <p class="small muted" style="margin:0 0 8px">Khi bấm Hoàn tất, FC khớp ellipsoid đầy đủ (tâm + ma trận 3×3) thay vì chỉ min/max: bù cả méo do vật sắt gần la bàn. Nếu dữ liệu không đủ đẹp, tự lùi về min/max và báo trong thông báo.</p>
+        <dl class="kv"><dt>Offset (G)</dt><dd id="magOfs">—</dd><dt>Hệ số chéo X/Y/Z</dt><dd id="magScl">—</dd><dt>Soft-iron XY · XZ · YZ</dt><dd id="magSi">—</dd></dl>
+      </div>
+      <div class="panel"><h3>Compassmot — nhiễu từ dây nguồn motor <span class="pill" id="cmPill">—</span></h3>
+        <ol class="small" style="margin:0 0 10px;padding-left:18px">
+          <li><b>Buộc chặt máy xuống đất</b> (lắp cánh — motor sẽ quay mạnh). Đứng xa cánh quạt.</li>
+          <li>Bấm Bắt đầu. ARM, tăng ga từ từ lên 60–75% trong ~10 s, giảm về 0, DISARM.</li>
+          <li>FC đo độ lệch la bàn theo ga, lưu hệ số bù MAG_MOT_X/Y/Z và báo % nhiễu (dưới 15% tốt, trên 30% nên dời la bàn xa dây nguồn).</li>
+        </ol>
+        <div class="row"><button class="btn pri" id="cmGo">Bắt đầu</button><button class="btn" id="cmNo">Hủy</button><span class="small tnum" id="cmTxt"></span></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="spane" id="sp-rc">
+    <div class="grid g2">
+      <div class="panel"><h3>Kênh CRSF <span class="small tnum" id="rcLink">—</span></h3>
+        <div class="rcgrid" id="rcBars"></div>
+      </div>
+      <div class="grid" style="align-content:start">
+        <div class="panel"><h3>Gán kênh</h3>
+          <div class="grid" style="grid-template-columns:repeat(2,minmax(0,1fr));gap:8px" id="rcMap"></div>
+          <p class="small muted">Radiomaster Pocket + RP4TD (ELRS) mặc định AETR: kênh 1 Roll, 2 Pitch, 3 Ga, 4 Yaw. Kênh 5 (AUX1) trở đi dùng cho công tắc; ARM và các chế độ bay gán ở tab <b>Chế độ</b>.</p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="spane" id="sp-modes">
+    <p class="lead">Mỗi dòng bật một chế độ khi kênh RC nằm trong dải đã chọn, giống INAV. Nhiều chế độ bật cùng lúc được: ví dụ ANGLE + ALTHOLD. Ưu tiên tư thế: HORIZON &gt; ANGLE &gt; ACRO (không bật chế độ tư thế nào = ACRO). ALTHOLD chỉ chạy sau khi đã cất cánh và tự ép ANGLE nếu đang ACRO. RTH ưu tiên cao nhất khi bật: leo, bay về home và hạ cánh.</p>
+    <div class="panel" style="margin-bottom:12px"><h3>Đang hoạt động</h3><div class="chips" id="boxChips"></div></div>
+    <div class="panel"><h3>Dải kênh <span class="row"><button class="btn pri" id="mrSave">Ghi & lưu</button></span></h3>
+      <div id="mrRows" class="grid" style="gap:10px"></div>
+      <p class="small muted" style="margin-top:10px">Chọn chế độ và kênh, rồi bấm nấc <b>Thấp / Giữa / Cao</b> hoặc gõ giới hạn (µs). Vạch trắng là vị trí công tắc hiện tại; dòng sáng xanh là dải đang thỏa.</p>
+    </div>
+  </div>
+
+  <div class="spane" id="sp-motor">
+    <div class="banner crit"><b>Tháo hết cánh quạt</b> trước khi test động cơ hoặc hiệu chuẩn ESC.</div>
+    <div class="motorbox">
+      <div class="panel"><h3>Bố trí quad X</h3>
+        <div class="cv sq" style="max-width:340px;margin:auto"><canvas id="quadTop"></canvas></div>
+        <p class="small muted">Nhìn từ trên xuống, mũi hướng lên. Bấm chạy từng động cơ và kiểm tra đúng vị trí, đúng chiều quay.</p>
+      </div>
+      <div class="grid" style="align-content:start">
+        <div class="panel"><h3>Test động cơ</h3>
+          <label class="chk"><input type="checkbox" id="propsOff"> Tôi đã tháo hết cánh quạt</label>
+          <div class="mbtn" style="margin:12px 0" id="mSel">
+            <button class="btn sel" data-m="1">M1</button><button class="btn" data-m="2">M2</button><button class="btn" data-m="3">M3</button><button class="btn" data-m="4">M4</button><button class="btn" data-m="0">Tất cả</button>
+          </div>
+          <div class="row"><span class="small muted">Ga</span><input type="range" id="mVal" min="0" max="30" value="8" style="flex:1"><span class="mono" id="mValT" style="width:44px;text-align:right">8%</span></div>
+          <div class="row" style="margin-top:10px"><button class="btn pri" id="mRun">Chạy</button><button class="btn danger fill" id="mStop">DỪNG</button><span class="small muted" id="mState"></span></div>
+        </div>
+        <div class="panel"><h3>Sơ đồ motor (trình hướng dẫn) <span class="pill" id="mapPill">—</span></h3>
+          <p class="small muted" style="margin:0 0 8px">Lắp sai cổng ESC không cần hàn lại: FC quay lần lượt từng <b>cổng</b> ESC, bạn bấm vị trí motor đang quay và cho biết chiều quay. Chiều đúng nhìn từ trên: M1 trước-trái và M3 sau-phải quay <b>ngược</b> kim đồng hồ, M2 và M4 quay <b>thuận</b> (đảo hết nếu MOT_YAW_REV = 1).</p>
+          <div id="wzBox" class="small"></div>
+          <div class="row" style="margin-top:8px"><button class="btn pri" id="wzGo">Bắt đầu</button><button class="btn" id="wzStop">Dừng</button><span class="small tnum" id="wzMap"></span></div>
+        </div>
+        <div class="panel"><h3>Giao thức ESC</h3>
+          <div class="row"><select data-p="ESC_PROTO" id="selProto"><option value="0">PWM 400 Hz</option><option value="1">OneShot125</option><option value="2">DShot300</option><option value="3">DShot600</option><option value="4">PWM đồng bộ (trễ thấp)</option></select>
+            <span class="small muted">Cần khởi động lại sau khi đổi</span></div>
+          <p class="small muted" style="margin:8px 0 0">ESC chỉ nhận PWM: chọn <b>PWM đồng bộ</b>. Vẫn là xung 1000–2000 µs như PWM thường, nhưng phát ngay khi PID có giá trị mới thay vì chờ chu kỳ sau — bớt khoảng 1,25 ms trễ. Thử motor (đã tháo cánh) trước khi bay; nếu ESC không nhận, giảm PWM_RATE hoặc quay lại PWM 400 Hz.</p>
+          <div class="row" style="margin-top:8px"><label class="small">PWM_RATE (Hz) <input type="number" step="10" min="50" max="490" style="width:90px" data-p="PWM_RATE"></label></div>
+          <div class="row" style="margin-top:8px"><label class="small">Ga không tải MOT_IDLE <input type="number" step="0.005" style="width:90px" data-p="MOT_IDLE"></label></div>
+        </div>
+        <div class="panel"><h3>Hiệu chuẩn ESC (PWM / OneShot)</h3>
+          <div class="banner info small" id="escInfo">Đang chờ thông tin từ FC…</div>
+          <ol class="small" style="margin:0 0 10px;padding-left:18px">
+            <li>Rút pin, chỉ cấp nguồn ESP32 qua USB, tháo cánh.</li>
+            <li>Bấm Bước 1 (xuất ga MAX), rồi cắm pin. Chờ ESC bíp.</li>
+            <li>Bấm Bước 2 (ga MIN). Chờ bíp xác nhận, rồi Kết thúc.</li>
+          </ol>
+          <div class="row"><button class="btn" id="escHi">Bước 1: MAX</button><button class="btn" id="escLo">Bước 2: MIN</button><button class="btn" id="escEnd">Kết thúc</button></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="spane" id="sp-batt">
+    <div class="grid g2">
+      <div class="panel"><h3>Đo điện áp pin</h3>
+        <dl class="kv"><dt>Điện áp</dt><dd id="bV">—</dd><dt>Số cell</dt><dd id="bC">—</dd><dt>Mỗi cell</dt><dd id="bCell">—</dd><dt>Ước lượng còn lại</dt><dd id="bPct">—</dd></dl>
+        <p class="small muted">Cầu chia 3,3 kΩ / 1 kΩ cho hệ số 4,3. ADC ESP32-S3 đọc được tối đa khoảng 3,1 V, tức pin tối đa ≈ 13,3 V (3S). Với 4S trở lên hãy đổi điện trở dưới, ví dụ 10 kΩ / 1 kΩ, rồi đặt BATT_SCALE = 11.</p>
+        <div class="row"><label class="small">Điện áp đo bằng đồng hồ <input type="number" step="0.01" id="bMeas" style="width:90px"> V</label><button class="btn pri" id="bCal">Hiệu chuẩn</button></div>
+      </div>
+      <div class="panel"><h3>Ngưỡng & failsafe</h3><div id="fsParams"></div>
+        <div class="row" style="margin-top:10px"><button class="btn pri" data-act="write">Ghi</button><button class="btn" data-act="save">Lưu flash</button></div>
+      </div>
+      <div class="panel"><h3>An toàn <span class="pill" id="sfPill">—</span></h3>
+        <dl class="kv" style="margin-bottom:10px"><dt>Ước lượng bay còn</dt><dd id="sfRem">—</dd><dt>Va chạm đã phát hiện</dt><dd id="sfCrash">—</dd><dt>Hành động tự động</dt><dd id="sfAct">—</dd></dl>
+        <p class="small muted" style="margin:0 0 8px"><b>Va chạm</b>: gia tốc &gt; CRASH_G rồi nằm im, lật ngửa &gt; 1 s, nằm nghiêng trên đất 0,6 s (kể cả đổ nhẹ, kể cả trước khi cất cánh), hoặc ra lệnh quay mà máy không quay (gãy cánh) → DISARM. <b>Pin</b>: dưới BATT_CRIT liên tục 3 s → RTH / hạ; BATT_RTH_RES = 1 thì tự RTH khi pin còn vừa đủ bay về (tính theo khoảng cách + tốc độ sụt áp). <b>Hàng rào</b>: vượt bán kính / độ cao so với home. <b>Motor hỏng</b>: một motor phải chạy 100% kéo dài mà máy vẫn lệch. Ga &gt; 85% trong 1 s hủy hạ cánh tự động; gạt cần &gt; 30% hủy RTH tự động.</p>
+        <div id="sfParams"></div>
+        <div class="row" style="margin-top:10px"><button class="btn pri" data-act="write">Ghi</button><button class="btn" data-act="save">Lưu flash</button></div>
+      </div>
+      <div class="panel"><h3>RTH — bay về home</h3>
+        <ol class="small" style="margin:0 0 10px;padding-left:18px">
+          <li><b>Leo</b> lên tối thiểu RTH_ALT (đang cao hơn thì giữ nguyên), giữ vị trí trong lúc leo.</li>
+          <li><b>Bay về</b> theo đường thẳng với RTH_SPEED, mũi quay về hướng home (RTH_YAW).</li>
+          <li><b>Chờ</b> trên home RTH_LOIT_T giây, rồi <b>hạ</b> nhanh tới RTH_SLOW_ALT, chậm đoạn cuối, chạm đất tự DISARM.</li>
+        </ol>
+        <p class="small muted">Kích hoạt bằng công tắc (tab <b>Chế độ</b>, chọn RTH) hoặc tự động khi mất sóng nếu FS_ACTION = 1. Cần đã có home: ARM khi GPS đạt (đủ vệ tinh, la bàn tốt). Nếu RTH thấy máy càng bay càng xa home, hoặc 20 s không tiến về được (la bàn sai, gió quá mạnh), FC hủy RTH và hạ tại chỗ. RC có lại trong lúc RTH do failsafe: RTH vẫn tiếp tục cho tới khi bạn gạt cần roll/pitch/yaw quá 30%.</p>
+        <div id="rthParams"></div>
+        <div class="row" style="margin-top:10px"><button class="btn pri" data-act="write">Ghi</button><button class="btn" data-act="save">Lưu flash</button></div>
+      </div>
+    </div>
+  </div>
+  <div class="spane" id="sp-rf">
+    <p class="lead">MicoAir MTF-01P: laser ToF (tầm 12 m, sai số 2 cm) + optical flow, nối UART0 — <b>TX của cảm biến → GPIO40</b>, RX của cảm biến ← GPIO41, 5 V, GND. FC tự dò baud và tự nhận giao thức (MicoLink / MSP / MAVLink). Sát đất, AltHold dùng laser thay baro; optical flow cho phép giữ vị trí cả khi không có GPS (trong nhà).</p>
+    <div class="banner small" id="rfVerdict">Chưa có dữ liệu</div>
+    <div class="grid g2">
+      <div class="panel"><h3>Tín hiệu <span class="pill" id="rfPill">—</span></h3>
+        <dl class="kv">
+          <dt>Giao thức · baud</dt><dd id="rfProto">—</dd><dt>Byte / giây</dt><dd id="rfBps">—</dd>
+          <dt>Gói / giây</dt><dd id="rfFps">—</dd><dt>Tần số khoảng cách · flow</dt><dd id="rfHz">—</dd>
+          <dt>Lỗi CRC</dt><dd id="rfCrc">—</dd>
+        </dl>
+      </div>
+      <div class="panel"><h3>Khoảng cách (laser ToF)</h3>
+        <dl class="kv">
+          <dt>Đo được</dt><dd id="rfDist">—</dd><dt>Cường độ · độ chính xác</dt><dd id="rfStr">—</dd>
+          <dt>Độ cao so với đất (ước lượng)</dt><dd id="rfAgl">—</dd><dt>Vận tốc đứng</dt><dd id="rfVz">—</dd>
+          <dt>AltHold đang dùng</dt><dd id="rfSrc">—</dd><dt>Bậc địa hình · mẫu lỗi bỏ</dt><dd id="rfSteps">—</dd>
+        </dl>
+        <div class="cv wide" style="margin-top:8px"><canvas id="rfCv"></canvas></div>
+        <div class="legend"><span><i style="background:var(--mute)"></i>Laser đo thô</span><span><i style="background:var(--s3)"></i>Độ cao so với đất</span><span><i style="background:var(--s4)"></i>Baro</span></div>
+      </div>
+      <div class="panel"><h3>Optical flow <span class="pill" id="flPill">—</span></h3>
+        <dl class="kv">
+          <dt>Flow thô X / Y</dt><dd id="flRaw">—</dd><dt>Chất lượng · trạng thái</dt><dd id="flQ">—</dd>
+          <dt>Hiệu chuẩn</dt><dd id="flCalSt">—</dd><dt>Vận tốc tiến / phải</dt><dd id="flVel">—</dd>
+          <dt>Mẫu bị loại (lệch bất thường)</dt><dd id="flRej">—</dd>
+        </dl>
+        <div class="cv mid" style="margin-top:8px;max-width:320px"><canvas id="flCv"></canvas></div>
+        <p class="small muted">Sau khi hiệu chuẩn: đẩy máy tiến (tay cầm, không xoay) thì mũi tên phải chỉ <b>lên</b>, sang phải thì chỉ <b>sang phải</b>. Chỉ xoay tại chỗ thì mũi tên gần như đứng yên (đã bù gyro).</p>
+      </div>
+      <div class="panel"><h3>Hiệu chuẩn optical flow</h3>
+        <ol class="small" style="margin:0 0 10px;padding-left:18px">
+          <li>Tháo cánh, cấp nguồn, đứng nơi đủ sáng, sàn có hoa văn (gạch, thảm, cỏ). Tránh sàn bóng trơn một màu.</li>
+          <li>Cầm máy cách sàn 0,3–1 m, mũi hướng bất kỳ, bấm <b>Bắt đầu</b>.</li>
+          <li>Lắc máy quanh chính cảm biến: nghiêng trái–phải và ngóc–chúc ±20–30°, nhịp 1–2 lần/giây, ~15 giây. Cố giữ cảm biến không trượt ngang.</li>
+          <li>Bấm <b>Hoàn tất</b>. FC tự tìm hướng lắp (0/90/180/270°, lật gương), hệ số và độ trễ, rồi lưu.</li>
+        </ol>
+        <div class="row"><button class="btn pri" id="flCalGo">Bắt đầu</button><button class="btn" id="flCalFin">Hoàn tất</button><button class="btn" id="flCalNo">Hủy</button><span class="small tnum" id="flCalTxt"></span></div>
+        <div class="prog" style="margin-top:10px"><i id="flCalProg"></i></div>
+        <div class="small" id="flCalRes" style="margin-top:8px"></div>
+      </div>
+    </div>
+    <div class="panel" style="margin-top:12px"><h3>Tham số laser & flow</h3><div id="rfParams"></div>
+      <div class="row" style="margin-top:10px"><button class="btn pri" data-act="write">Ghi</button><button class="btn" data-act="save">Lưu flash</button></div>
+    </div>
+  </div>
+
+</section>
+
+<!-- ================= TUNING ================= -->
+<section class="page" id="pg-tune">
+  <h2 class="pt">Tuning</h2>
+  <div class="sub" id="tuneSub" data-pfx="tp-">
+    <button data-sp="pid" class="act">PID</button><button data-sp="filt">Bộ lọc</button><button data-sp="rates">Rates</button><button data-sp="hold">Độ cao & vị trí</button><button data-sp="auto">Tự động</button>
+  </div>
+  <div class="toolbar"><button class="btn pri" data-act="write">Ghi thay đổi <span data-pendcnt></span></button><button class="btn" data-act="save">Lưu flash</button><button class="btn" data-act="revert">Hoàn tác</button>
+    <span class="small muted">Khi đang ARM chỉ chỉnh được PID, góc và rates. Lưu flash lúc đang bay sẽ được hoãn tới khi DISARM.</span></div>
+
+  <div class="spane act" id="tp-pid">
+    <p class="lead">Vòng rate chạy trên core 1 (3,2 kHz), vòng góc trên core 0 (500 Hz). Thang số gần giống Betaflight nhưng không tương đương 1:1. Lần bay đầu nên giảm P và D khoảng 30%, treo ở ANGLE rồi tăng dần.</p>
+    <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(min(100%,440px),1fr));align-items:start">
+      <div class="panel"><h3>Rate PID (vòng trong, core 1)</h3>
+      <div class="tbl-wrap"><table class="pidt"><thead><tr><th>Trục</th><th class="num">P</th><th class="num">I</th><th class="num">D max</th><th class="num">D min</th><th class="num">FF</th></tr></thead>
+      <tbody>
+        <tr><td>Roll</td><td class="num"><input type="number" data-p="RATE_RLL_P"></td><td class="num"><input type="number" data-p="RATE_RLL_I"></td><td class="num"><input type="number" data-p="RATE_RLL_D"></td><td class="num"><input type="number" data-p="RATE_RLL_DMIN"></td><td class="num"><input type="number" data-p="RATE_RLL_F"></td></tr>
+        <tr><td>Pitch</td><td class="num"><input type="number" data-p="RATE_PIT_P"></td><td class="num"><input type="number" data-p="RATE_PIT_I"></td><td class="num"><input type="number" data-p="RATE_PIT_D"></td><td class="num"><input type="number" data-p="RATE_PIT_DMIN"></td><td class="num"><input type="number" data-p="RATE_PIT_F"></td></tr>
+        <tr><td>Yaw</td><td class="num"><input type="number" data-p="RATE_YAW_P"></td><td class="num"><input type="number" data-p="RATE_YAW_I"></td><td class="num"><input type="number" data-p="RATE_YAW_D"></td><td class="num muted">—</td><td class="num"><input type="number" data-p="RATE_YAW_F"></td></tr>
+      </tbody></table></div>
+      <div id="tuneExtra" style="margin-top:12px"></div>
+    </div>
+      <div class="grid" style="align-content:start">
+      <div class="panel"><h3>Trạng thái PID trực tiếp</h3>
+        <div class="tbl-wrap"><table><thead><tr><th>Trục</th><th class="num">Setpoint</th><th class="num">Gyro</th><th class="num">Đầu ra</th><th class="num">FF</th><th class="num">D hiệu dụng</th></tr></thead><tbody id="pidLive"></tbody></table></div>
+        <div class="small" id="loopTbl" style="margin-top:10px"></div>
+        <div class="row small" style="margin-top:8px"><span>TPA ×<b id="pTpa">—</b></span><span>Anti-gravity ×<b id="pAg">—</b></span><span>Core 1: <b id="pC1">—</b></span><span>Core 0: <b id="pC0">—</b></span></div>
+      </div>
+      <div class="panel"><h3>PID góc (vòng ngoài, core 0)</h3><div id="angParams"></div></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="spane" id="tp-filt">
+    <div class="grid g2" style="align-items:start">
+      <div class="panel"><h3>Đáp ứng bộ lọc</h3>
+      <div class="cv mid"><canvas id="filtCv"></canvas></div>
+      <div class="legend"><span><i style="background:var(--s3)"></i>Gyro</span><span><i style="background:var(--s1)"></i>D-term (sau gyro)</span><span id="filtDelay"></span></div>
+      <div id="filtParams" style="margin-top:10px"></div>
+    </div>
+      <div class="panel"><h3>Phổ gyro trực tiếp & notch động <span class="chips" id="fftAx"></span></h3>
+      <div class="cv mid"><canvas id="fftCv"></canvas></div>
+      <div class="legend"><span><i style="background:var(--s3)"></i>Phổ gyro thô (trước lọc)</span><span><i style="background:var(--s1)"></i>Tần số notch động</span><span><i style="background:var(--line)"></i>Dải tìm kiếm</span></div>
+      <p class="small muted">FC phân tích FFT gyro liên tục trên core 1 và đặt tối đa 3 notch bám theo đỉnh rung (motor, cánh quạt). Nâng ga (đã tháo cánh hoặc đang bay) để thấy đỉnh dịch theo vòng quay. Khi notch động hoạt động tốt có thể tăng GYRO_LPF_HZ để giảm trễ.</p>
+      <div id="dynParams" style="margin-top:10px"></div>
+      <dl class="kv" style="margin-top:10px"><dt>Notch theo ga (đang đặt)</dt><dd id="tnHz">—</dd><dt>Bù nhiệt gyro · baro (dải đã học)</dt><dd id="tcSt">—</dd></dl>
+      <div id="thrnParams" style="margin-top:8px"></div>
+    </div>
+    </div>
+  </div>
+
+  <div class="spane" id="tp-rates">
+    <div class="grid g2" style="align-items:start">
+      <div class="panel"><h3>Đường cong rates</h3>
+      <div class="cv mid"><canvas id="rateCv"></canvas></div>
+      <div class="legend"><span><i style="background:var(--s3)"></i>Roll/Pitch</span><span><i style="background:var(--s4)"></i>Yaw</span></div>
+      <div id="rateParams" style="margin-top:10px"></div>
+    </div>
+    </div>
+  </div>
+
+  <div class="spane" id="tp-hold">
+    <div class="grid g2" style="align-items:start">
+      <div class="panel"><h3>Giữ độ cao (AltHold) <button class="btn small" data-baro0 title="Đặt độ cao hiện tại làm mốc 0 m (chỉ khi DISARM)">Đặt lại mốc 0 m</button></h3><div id="altParams"></div></div>
+      <div class="grid" style="align-content:start">
+      <div class="panel"><h3>Giữ vị trí GPS</h3><div id="navParams"></div></div>
+      <div class="panel"><h3>AHRS</h3><div id="ahrsParams"></div></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="spane" id="tp-auto">
+    <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));align-items:start">
+      <div class="panel"><h3>Tự cất / hạ cánh <span class="pill" id="afPill">—</span></h3>
+      <ol class="small" style="margin:0 0 10px;padding-left:18px;line-height:1.6">
+        <li>Gán chế độ <b>AUTO CẤT/HẠ</b> cho một công tắc (Thiết lập → Chế độ).</li>
+        <li>ARM ở ANGLE, máy đặt phẳng. Gạt AUTO <b>lên</b>: tăng ga êm → nhấc → leo tới <b id="afAltTxt">TKOF_ALT</b> rồi treo (giữ vị trí nếu có GPS hoặc flow).</li>
+        <li>Đưa cần ga về <b>giữa</b> để lấy lại điều khiển độ cao như AltHold. Roll/pitch/yaw lái bình thường.</li>
+        <li>Gạt AUTO <b>xuống</b>: hạ chậm dần, chạm đất nhẹ, tự tắt động cơ + DISARM. Đẩy ga &gt; 70% hoặc gạt AUTO lên = hủy hạ.</li>
+      </ol>
+      <dl class="kv" style="margin-bottom:10px"><dt>Trạng thái</dt><dd id="afSt">—</dd><dt>Độ cao / mục tiêu</dt><dd id="afAlt">—</dd><dt>Nguồn độ cao</dt><dd id="afSrc">—</dd></dl>
+      <div id="afParams"></div>
+    </div>
+      <div class="panel"><h3>AutoTune PID <span class="pill" id="atPill">—</span></h3>
+      <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(min(100%,380px),1fr));gap:16px">
+        <div>
+          <p class="small" style="margin:0 0 8px">FC tự lắc nhẹ từng trục (±2–4°) trong khi treo, đo mô hình thật của máy (độ mạnh điều khiển, trễ motor, trễ lọc) rồi tính PID có dự trữ ổn định đủ lớn — không dò thử-sai.</p>
+          <ol class="small" style="margin:0 0 10px;padding-left:18px;line-height:1.6">
+            <li>Gán chế độ <b>AUTOTUNE</b> cho một công tắc. Chọn chỗ thoáng, lặng gió; pin đầy.</li>
+            <li>Cất cánh, treo ở ANGLE (nên bật ALTHOLD hoặc POSHOLD) cao 2–3 m, <b>thả cần</b>.</li>
+            <li>Gạt AUTOTUNE lên. Mỗi trục ~5 s (roll → pitch → yaw). Gạt cần là tạm dừng, thả ra đo lại.</li>
+            <li>Xong: máy tự chuyển sang PID mới để bạn bay thử. <b>Giữ công tắc + hạ cánh + DISARM = lưu</b>. Gạt tắt = trả PID cũ.</li>
+          </ol>
+          <div class="row small"><span>Trục: <b id="atAx">—</b></span><span>Biên độ kích thích: <b id="atAmp">—</b></span></div>
+          <div class="bar" style="margin:8px 0"><i id="atProg" style="width:0%"></i></div>
+          <div id="atParams"></div>
+        </div>
+        <div>
+          <div class="tbl-wrap"><table><thead><tr><th>Trục</th><th class="num">A</th><th class="num">τ motor</th><th class="num">Trễ</th><th class="num">Khớp</th><th class="num">Cắt</th><th class="num">D.trữ pha</th></tr></thead><tbody id="atModel"><tr><td colspan="7" class="muted small">Chưa có kết quả</td></tr></tbody></table></div>
+          <div class="tbl-wrap" style="margin-top:10px"><table><thead><tr><th>Trục</th><th class="num">P</th><th class="num">I</th><th class="num">D</th><th class="num">D min</th><th class="num">FF</th></tr></thead><tbody id="atGains"></tbody></table></div>
+          <div class="row" style="margin-top:10px"><button class="btn" id="atGet">Tải kết quả</button><button class="btn pri" id="atSave">Áp dụng & lưu</button><span class="small muted" id="atSaved"></span></div>
+        </div>
+      </div>
+    </div>
+    </div>
+  </div>
+</section>
+
+<!-- ================= PARAMS ================= -->
+<section class="page" id="pg-params">
+  <h2 class="pt">Danh sách tham số đầy đủ</h2>
+  <div class="row" style="margin-bottom:10px">
+    <input type="text" id="pSearch" placeholder="Tìm tên hoặc mô tả…" style="flex:1;min-width:180px">
+    <select id="pGroup"><option value="">Tất cả nhóm</option></select>
+    <label class="chk small"><input type="checkbox" id="pOnlyMod"> Chỉ giá trị đã đổi</label>
+  </div>
+  <div class="row" style="margin-bottom:10px">
+    <button class="btn pri" data-act="write">Ghi thay đổi <span id="pendCnt"></span></button>
+    <button class="btn" data-act="save">Lưu flash</button>
+    <button class="btn" id="pReload">Đọc lại</button>
+    <button class="btn" id="pExport">Xuất .param</button>
+    <label class="btn" for="pImport" style="display:inline-block">Nạp .param</label><input type="file" id="pImport" accept=".param,.txt" hidden>
+    <span class="sp"></span>
+    <button class="btn danger" id="pReset">Khôi phục mặc định</button>
+  </div>
+  <div class="tbl-wrap ptbl-scroll"><table><thead><tr><th>Tên</th><th class="num">Giá trị</th><th class="num">Mặc định</th><th class="num">Khoảng</th><th>Nhóm</th><th>Mô tả</th></tr></thead><tbody id="pTbl"></tbody></table></div>
+</section>
+
+<!-- ================= GRAPH ================= -->
+<section class="page" id="pg-graph">
+  <h2 class="pt">Đồ thị thời gian thực</h2>
+  <div class="row" style="margin-bottom:10px">
+    <div class="chips" id="gSel"></div><span class="sp"></span>
+    <label class="small">Cửa sổ <select id="gWin"><option value="5">5 s</option><option value="10" selected>10 s</option><option value="30">30 s</option></select></label>
+    <button class="btn" id="gPause">Tạm dừng</button>
+  </div>
+  <div class="panel"><div class="cv wide"><canvas id="gCv"></canvas></div><div class="legend" id="gLeg" style="margin-top:6px"></div></div>
+</section>
+
+<!-- ================= BLACKBOX ================= -->
+<section class="page" id="pg-bb">
+  <h2 class="pt">Blackbox</h2>
+  <p class="lead">Suốt lúc ARM, FC ghi gyro, setpoint, PID, motor, độ cao… ở tốc độ cao vào PSRAM (giữ phần mới nhất), DISARM xong tự lưu <b>phần mới</b> sang flash thành một chuyến riêng — flash giữ nhiều chuyến, chỉ xóa chuyến cũ nhất khi hết chỗ. Tải log về để xem phổ rung, đáp ứng bước và tune PID ngay trên trang này.</p>
+  <div class="grid g2">
+    <div class="panel"><h3>Trên FC <span class="pill" id="bbPill">—</span></h3>
+      <dl class="kv"><dt>RAM (từ lúc bật nguồn)</dt><dd id="bbRam">—</dd><dt>Flash (các chuyến đã lưu)</dt><dd id="bbFlash">—</dd><dt>Tốc độ ghi</dt><dd id="bbRate">—</dd></dl>
+      <div class="prog" style="margin-top:8px"><i id="bbProg"></i></div>
+      <div class="row" style="margin-top:10px"><button class="btn pri" id="bbGetRam">Tải log RAM</button><button class="btn" id="bbGetFlash">Tải log flash</button><button class="btn" id="bbSave">Lưu RAM → flash</button><span class="sp"></span><button class="btn danger" id="bbErase">Xóa log</button></div>
+      <div id="bbParams" style="margin-top:12px"></div>
+    </div>
+    <div class="panel"><h3>Mở log</h3>
+      <div class="row"><label class="btn" for="bbFile">Mở file .bbl</label><input type="file" id="bbFile" accept=".bbl,.bin" hidden><button class="btn" id="bbDl" disabled>Lưu file .bbl</button><button class="btn" id="bbDemo">Log mẫu</button></div>
+      <div class="small muted" id="bbLoadTxt" style="margin-top:8px">Chưa mở log nào.</div>
+      <div class="chips" id="bbSess" style="margin-top:8px"></div>
+      <dl class="kv" id="bbSum" style="margin-top:10px"></dl>
+    </div>
+  </div>
+  <div id="bbView" hidden>
+    <div class="panel" style="margin-top:12px"><h3>Phân tích tự động <span class="small muted" id="bbAutoSt"></span></h3>
+      <div class="chips bbarea" id="bbAreas"></div>
+      <div class="bbf" id="bbFind"></div>
+      <div id="bbFixW" hidden style="margin-top:12px">
+        <div class="tbl-wrap"><table><thead><tr><th></th><th>Tham số</th><th class="num">Trong log</th><th class="num">Đề xuất</th><th>Lý do</th></tr></thead><tbody id="bbFix"></tbody></table></div>
+        <div class="row" style="margin-top:8px"><button class="btn pri" id="bbFixApply">Đưa vào danh sách chờ ghi</button><span class="small muted" id="bbFixTxt">Chỉ đổi từng bước nhỏ, bay lại rồi phân tích tiếp.</span></div>
+      </div>
+    </div>
+    <div class="panel" style="margin-top:12px"><h3>Theo thời gian <span class="chips" id="bbAx"></span></h3>
+      <div class="chips" id="bbTr" style="margin-bottom:8px"></div>
+      <div class="cv" style="aspect-ratio:2.6/1"><canvas id="bbCv"></canvas></div>
+      <div class="cv" style="aspect-ratio:14/1;margin-top:6px;cursor:col-resize"><canvas id="bbOv"></canvas></div>
+      <div class="legend" id="bbLeg" style="margin-top:6px"></div>
+      <div class="small muted">Kéo trên dải dưới để chọn đoạn, nhấp đúp để xem toàn bộ. Phổ và đáp ứng bước tính trên đoạn đang chọn.</div>
+    </div>
+    <div class="grid g2" style="margin-top:12px">
+      <div class="panel"><h3>Phổ gyro <span class="chips" id="bbSpecMode"></span></h3><div class="cv mid"><canvas id="bbSpec"></canvas></div><div class="legend" id="bbSpecLeg"></div><div class="small muted" id="bbSpecTxt" style="margin-top:6px"></div></div>
+      <div class="panel"><h3>Đáp ứng bước (setpoint → gyro)</h3><div class="cv mid"><canvas id="bbStep"></canvas></div><div class="legend" id="bbStepLeg"></div><div class="small muted" id="bbStepTxt" style="margin-top:6px"></div></div>
+    </div>
+  </div>
+</section>
+
+<!-- ================= SYSTEM ================= -->
+<section class="page" id="pg-system">
+  <h2 class="pt">Hệ thống</h2>
+  <div class="grid g2">
+    <div class="panel"><h3>Kết nối</h3>
+      <div class="row"><label class="small">Địa chỉ FC <input type="text" id="host" style="width:180px" value="192.168.4.1"></label><button class="btn pri" id="btnConn2">Kết nối</button><button class="btn" id="btnDemo">Chạy mô phỏng</button></div>
+      <p class="small muted">Mặc định ESP32 phát WiFi <span class="mono">ESP32S3-FC</span> (mật khẩu <span class="mono">flycontrol</span>). Mở <span class="mono">http://192.168.4.1</span> hoặc <span class="mono">http://esp32fc.local</span>.</p>
+    </div>
+    <div class="panel"><h3>Thông tin firmware</h3><dl class="kv" id="infoKv"><dt>—</dt><dd>Chưa kết nối</dd></dl></div>
+    <div class="panel"><h3>WiFi</h3>
+      <div class="grid" style="gap:8px">
+        <label class="small">Chế độ <select id="wMode"><option value="0">Access Point (phát WiFi riêng)</option><option value="1">Station (vào WiFi nhà, lỗi thì quay về AP)</option></select></label>
+        <div class="row"><input type="text" id="wSsid" placeholder="SSID WiFi nhà" style="flex:1"><input type="password" id="wPass" placeholder="Mật khẩu" style="flex:1"></div>
+        <div class="row"><input type="text" id="wApSsid" placeholder="Tên AP" style="flex:1"><input type="password" id="wApPass" placeholder="Mật khẩu AP (≥ 8 ký tự)" style="flex:1"></div>
+        <div class="row"><button class="btn pri" id="wSave">Lưu WiFi</button><button class="btn" id="btnReboot">Khởi động lại FC</button></div>
+      </div>
+    </div>
+    <div class="panel"><h3>Cập nhật firmware (OTA)</h3>
+      <p class="small muted">Chọn file <span class="mono">.pio/build/esp32s3/firmware.bin</span>. Chỉ thực hiện khi DISARM.</p>
+      <div class="row"><input type="file" id="otaFile" accept=".bin"><button class="btn pri" id="otaGo">Nạp firmware</button></div>
+      <div class="prog" style="margin-top:10px"><i id="otaProg"></i></div><div class="small tnum" id="otaTxt"></div>
+    </div>
+    <div class="panel" style="grid-column:1/-1"><h3>Sơ đồ chân flight-critical</h3>
+      <div class="tbl-wrap"><table><thead><tr><th>Chức năng</th><th class="num">GPIO</th><th>Ghi chú</th></tr></thead><tbody>
+        <tr><td>ESC M1</td><td class="num">4</td><td>Front-left, CCW</td></tr>
+        <tr><td>ESC M2</td><td class="num">5</td><td>Front-right, CW</td></tr>
+        <tr><td>ESC M3</td><td class="num">6</td><td>Rear-right, CCW</td></tr>
+        <tr><td>ESC M4</td><td class="num">7</td><td>Rear-left, CW</td></tr>
+        <tr><td>ICM45686 CS</td><td class="num">10</td><td>FSPI, mode 0, 20 MHz (tự về 10 MHz nếu dây không ổn định)</td></tr>
+        <tr><td>ICM45686 MOSI / SCK / MISO</td><td class="num">11 / 12 / 13</td><td>SPI riêng cho IMU</td></tr>
+        <tr><td>ICM45686 INT1</td><td class="num">14</td><td>Data-ready, rising edge</td></tr>
+        <tr><td>I2C SDA / SCL</td><td class="num">8 / 9</td><td>QMC5883P + BMP280, 400 kHz</td></tr>
+        <tr><td>GPS RX / TX</td><td class="num">15 / 16</td><td>UART2, 115200 baud (ESP RX ← TX GPS)</td></tr>
+        <tr><td>CRSF TX / RX</td><td class="num">17 / 18</td><td>UART1, 420000 baud (ESP TX → RX RP4TD)</td></tr>
+        <tr><td>Battery ADC</td><td class="num">1</td><td>Cầu chia 3,3 kΩ / 1 kΩ</td></tr>
+        <tr><td>MTF-01P RX / TX</td><td class="num">40 / 41</td><td>UART0 (ESP RX ← TX cảm biến), 3,3 V logic, nguồn 5 V</td></tr>
+      </tbody></table></div>
+    </div>
+  </div>
+</section>
+</main>
+</div>
+
+<div class="toasts" id="toasts"></div>
+<div class="modal" id="modal" hidden><div class="box"><h4 id="mdT"></h4><p id="mdB" class="small"></p><div class="row" style="justify-content:flex-end"><button class="btn" id="mdNo">Hủy</button><button class="btn pri" id="mdYes">Đồng ý</button></div></div></div>
+
+<script type="text/plain" id="bbWorkerSrc">/*__BB_ANALYZE__*/</script>
+<script src="js/core.js"></script>
+<script src="js/params.js"></script>
+<script src="js/setup.js"></script>
+<script src="js/draw.js"></script>
+<script src="js/dom.js"></script>
+<script src="js/blackbox.js"></script>
+<script src="js/demo.js"></script>
+<script src="js/boot.js"></script>

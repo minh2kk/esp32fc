@@ -1,0 +1,16 @@
+# PlatformIO
+.pio
+.cache
+.dummy
+compile_commands.json
+
+# VS Code: chỉ giữ extensions.json (gợi ý extension), còn lại là cấu hình riêng từng máy
+.vscode/*
+!.vscode/extensions.json
+
+# Sinh tự động lúc build (tools/embed_web.py)
+src/web_index_gz.h
+build/
+
+# Log blackbox tải về (lớn, không cần lưu lịch sử)
+*.bbl
