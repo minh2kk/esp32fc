@@ -87,7 +87,7 @@ static void systemTask(void*) {
     if (!gFc.armed && now - tRetry > 5000) {
       tRetry = now;
       if (!gBaro.ok && (gBaro.ok = Bmp280::begin())) msgPush(0, "%s OK (0x%02X)", Bmp280::chipName(), Bmp280::addr);
-      if (!gMag.ok && (gMag.ok = Qmc5883p::begin())) msgPush(0, "QMC5883P OK");
+      if (!gMag.ok && (gMag.ok = Qmc5883p::begin())) msgPush(0, "%s OK (0x%02X)", Qmc5883p::chipName(), Qmc5883p::addr);
     }
 
     Blackbox::loop();
@@ -134,7 +134,8 @@ static void initCore0(void*) {
   if (gBaro.ok) msgPush(0, "%s OK (0x%02X)%s", Bmp280::chipName(), Bmp280::addr, Bmp280::chip >= 2 ? " — 50 Hz" : "");
   else msgPush(2, "Baro (BMP280/388/390) không tìm thấy (0x76/0x77)");
   gMag.ok = Qmc5883p::begin();
-  msgPush(gMag.ok ? 0 : 2, gMag.ok ? "QMC5883P OK" : "QMC5883P không tìm thấy (0x2C)");
+  if (gMag.ok) msgPush(0, "%s OK (0x%02X)", Qmc5883p::chipName(), Qmc5883p::addr);
+  else msgPush(2, "La bàn không tìm thấy (QMC5883P 0x2C / QMC5883L 0x0D) — kiểm tra dây SDA/SCL của module GPS");
   Battery::begin();
   Crsf::begin();
   Gps::begin();

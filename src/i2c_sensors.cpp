@@ -178,32 +178,57 @@ bool read(float& pressPa, float& tempC) {
 } // namespace Bmp280
 
 // =====================================================================
+// Tự nhận 2 loại la bàn hay gặp trên module GPS-compass:
+//   QMC5883P (0x2C, ID 0x80)  — module đời mới
+//   QMC5883L (0x0D, ID 0xFF)  — HGLRC M80/M100-5883, Matek M8Q/M10Q-5883 và đa số module cũ
 namespace Qmc5883p {
-static constexpr uint8_t ADDR = 0x2C;
-static constexpr float LSB_PER_GAUSS = 3750.0f;   // dải ±8 G
+static constexpr uint8_t ADDR_P = 0x2C, ADDR_L = 0x0D;
+static uint8_t type = 0;          // 0 chưa có, 1 = P, 2 = L
+uint8_t addr = 0;
 
 bool begin() {
   uint8_t id = 0;
-  if (!i2cRead(ADDR, 0x00, &id, 1) || id != 0x80) return false;
-  i2cWrite(ADDR, 0x0B, 0x80);      // soft reset
-  delay(5);
-  i2cWrite(ADDR, 0x29, 0x06);      // định nghĩa dấu trục X/Y/Z (theo datasheet)
-  i2cWrite(ADDR, 0x0B, 0x08);      // set/reset on, dải ±8 G
-  i2cWrite(ADDR, 0x0A, 0xCB);      // continuous, ODR 100 Hz, OSR1=8, OSR2=8
-  delay(10);
-  return true;
+  if (i2cRead(ADDR_P, 0x00, &id, 1) && id == 0x80) {
+    i2cWrite(ADDR_P, 0x0B, 0x80);      // soft reset
+    delay(5);
+    i2cWrite(ADDR_P, 0x29, 0x06);      // định nghĩa dấu trục X/Y/Z (theo datasheet)
+    i2cWrite(ADDR_P, 0x0B, 0x08);      // set/reset on, dải ±8 G
+    i2cWrite(ADDR_P, 0x0A, 0xCB);      // continuous, ODR 100 Hz, OSR1=8, OSR2=8
+    delay(10);
+    type = 1; addr = ADDR_P; return true;
+  }
+  id = 0;
+  if (i2cRead(ADDR_L, 0x0D, &id, 1) && id == 0xFF) {
+    i2cWrite(ADDR_L, 0x0A, 0x80);      // soft reset
+    delay(5);
+    i2cWrite(ADDR_L, 0x0B, 0x01);      // chu kỳ set/reset (datasheet khuyên 0x01)
+    i2cWrite(ADDR_L, 0x09, 0x19);      // OSR 512 | ±8 G | ODR 100 Hz | continuous
+    delay(10);
+    type = 2; addr = ADDR_L; return true;
+  }
+  type = 0; addr = 0; return false;
 }
 
+const char* chipName() { return type == 1 ? "QMC5883P" : type == 2 ? "QMC5883L" : "La bàn"; }
+
 bool read(float& x, float& y, float& z) {
-  uint8_t st = 0;
-  if (!i2cRead(ADDR, 0x09, &st, 1)) return false;
-  if (!(st & 0x01)) return false;  // chưa có mẫu mới
-  uint8_t d[6];
-  if (!i2cRead(ADDR, 0x01, d, 6)) return false;
-  x = (int16_t)(d[0] | (d[1] << 8)) / LSB_PER_GAUSS;
-  y = (int16_t)(d[2] | (d[3] << 8)) / LSB_PER_GAUSS;
-  z = (int16_t)(d[4] | (d[5] << 8)) / LSB_PER_GAUSS;
-  return true;
+  uint8_t st = 0, d[6];
+  if (type == 1) {
+    if (!i2cRead(ADDR_P, 0x09, &st, 1) || !(st & 0x01)) return false;   // chưa có mẫu mới
+    if (!i2cRead(ADDR_P, 0x01, d, 6)) return false;
+    constexpr float K = 1.0f / 3750.0f;                                  // ±8 G
+    x = (int16_t)(d[0] | (d[1] << 8)) * K; y = (int16_t)(d[2] | (d[3] << 8)) * K; z = (int16_t)(d[4] | (d[5] << 8)) * K;
+    return true;
+  }
+  if (type == 2) {
+    if (!i2cRead(ADDR_L, 0x06, &st, 1) || !(st & 0x01)) return false;   // DRDY
+    if (!i2cRead(ADDR_L, 0x00, d, 6)) return false;                      // đọc dữ liệu xóa DRDY
+    if (st & 0x02) return false;                                         // tràn dải: bỏ mẫu
+    constexpr float K = 1.0f / 3000.0f;                                  // ±8 G
+    x = (int16_t)(d[0] | (d[1] << 8)) * K; y = (int16_t)(d[2] | (d[3] << 8)) * K; z = (int16_t)(d[4] | (d[5] << 8)) * K;
+    return true;
+  }
+  return false;
 }
 } // namespace Qmc5883p
 

@@ -115,7 +115,7 @@ function updateDom() {
   if (onPg("setup", "sens")) setH($("#sensTbl"), [
     ["ICM45686 (IMU)", "SPI · CS10 INT14", okS(st & 1, st & 64 ? "OK, ngắt DRDY" : st & 1 ? "OK, không có INT" : "Lỗi"), `${fx(T.imT, 1)} °C`],
     [`${S.info.baroChip || "BMP280/388"} (baro)`, "I2C 0x76/77", okS(st & 2, st & 2 ? "OK" : "Không thấy"), `${fx(T.bp / 100, 1)} hPa · ${fx(T.bT, 1)} °C · nhiễu ${baroNoiseText()}`],
-    ["QMC5883P (la bàn)", "I2C 0x2C", okS((st & 4) && !(st & 128), st & 128 ? "Ngược chiều gyro" : st & 4 ? "OK" : "Không thấy"), `${fx(T.mh, 0)}°`],
+    ["La bàn QMC5883", "I2C 0x2C / 0x0D", okS((st & 4) && !(st & 128), st & 128 ? "Ngược chiều gyro" : st & 4 ? "OK" : "Không thấy"), `${fx(T.mh, 0)}°`],
     ["HGLRC M100 (GPS)", "UART2 · RX15 TX16", okS(st & 8, st & 16 ? "Fix 3D" : st & 8 ? "Có dữ liệu, chưa fix" : "Không có dữ liệu"), `${T.gps[1]} sat · ${T.gps[8]} bd`],
     ["MTF-01P (laser + flow)", "UART0 · RX40 TX41", okS(T.rf && T.rf[0], T.rf ? (T.rf[0] ? `${RF_PROTO[T.rf[1]]} ${T.rf[2]}` : T.rf[20] ? "Mất tín hiệu" : "Chưa thấy") : "—"), T.rf && T.rf[0] ? `${T.rf[9] ? fx(T.rf[8], 2) + " m" : "— m"} · flow ${T.fl && T.fl[2] ? "OK" : "—"} · ${fx(T.rf[6], 0)} Hz` : "—"],
     ["RP4TD (CRSF)", "UART1 · TX17 RX18", okS(st & 32, st & 32 ? "Có link" : "Mất link"), T.lnk[0] ? `LQ ${T.lnk[2]}% · ${T.lnk[1]} dBm` : "—"],

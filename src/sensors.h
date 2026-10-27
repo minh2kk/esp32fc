@@ -25,9 +25,11 @@ namespace Bmp280 {
   uint16_t pollMs();                         // chu kỳ kiểm tra mẫu mới
 }
 
-// ---------- QMC5883P (I2C, 0x2C) ----------
+// ---------- La bàn I2C: QMC5883P (0x2C) hoặc QMC5883L (0x0D), tự nhận ----------
 namespace Qmc5883p {
   bool begin();
+  const char* chipName();
+  extern uint8_t addr;
   bool read(float& x, float& y, float& z);   // Gauss, trục cảm biến
 }
 

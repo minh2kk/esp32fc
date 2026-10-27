@@ -8,7 +8,7 @@ Firmware điều khiển bay quad X cho ESP32-S3 N16R8, kèm trạm mặt đất
 |---|---|---|
 | ICM45686 | SPI riêng (FSPI) 10 MHz, mode 0 | ODR 1,6 kHz, ±2000 dps, ±16 g, ngắt data-ready INT1 |
 | BMP280 | I2C 0x76 hoặc 0x77, 400 kHz | Tự dò địa chỉ |
-| QMC5883P | I2C 0x2C, 400 kHz | Dải ±8 G, 100 Hz |
+| La bàn QMC5883P / QMC5883L | I2C 0x2C / 0x0D, 400 kHz | Tự nhận loại chip; dải ±8 G, 100 Hz (QMC5883L có trên HGLRC M100-5883, Matek M10Q-5883…) |
 | HGLRC M100 | UART2 115200 | NMEA; tự dò baud 115200 / 57600 / 38400 / 9600 / 230400 |
 | Radiomaster Pocket + RP4TD | CRSF UART1 420000 | Nhận 16 kênh, gửi telemetry pin / tư thế / GPS / chế độ bay về tay điều khiển |
 | ESC × 4 | GPIO 4–7 | DShot300 (mặc định), DShot600, PWM 400 Hz, OneShot125 |
