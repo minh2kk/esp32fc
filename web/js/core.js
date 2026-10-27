@@ -184,7 +184,7 @@ function connect(host) {
   ws.onopen = () => {
     clearTimeout(openTimer);
     NET.lastRx = performance.now(); NET.backoff = 500;
-    setConn("on"); S.fftOn = undefined;
+    setConn("on"); S.fftOn = undefined; S.cpuOn = undefined; S.cpu = null;
     logMsg(`Kết nối WebSocket ${host}${NET.retries ? ` (lần nối lại #${NET.retries})` : ""}`);
     if (document.hidden) send({ cmd: "pause", on: true });
   };
@@ -240,7 +240,7 @@ function onMsg(m) {
     case "tl": {   // FC gửi khung nhanh (f:1, ít trường) xen khung đầy đủ: gộp lại thành trạng thái hiện tại
       if (m.f && !S.T) break;                   // chưa có khung đầy đủ nào: chờ (FC luôn gửi khung đầy đủ trước)
       const T = m.f ? Object.assign({}, S.T, m) : m;
-      S.T = T; S.lastTl = performance.now(); pushHist(T); if (T.cal && T.cal[0] === 4 && m.mg) collectMag(T); break;
+      S.T = T; S.lastTl = performance.now(); pushHist(T); if (REC.on) recPush(T); if (T.cal && T.cal[0] === 4 && m.mg) collectMag(T); break;
     }
     case "params": loadParams(m.list); break;
     case "pv": {   // chỉ có giá trị; tên/mô tả lấy từ bảng tham số build cùng firmware
@@ -261,6 +261,7 @@ function onMsg(m) {
     case "i2c": $("#i2cRes").textContent = "Thiết bị I2C: " + m.list; break;
     case "atune": S.at = m; renderAtune(); break;
     case "fft": S.fft = m; S.fftT = performance.now(); break;
+    case "cpu": S.cpu = m; S.cpuDirty = true; break;
     case "mis": MIS.wp = m.wp.map(w => ({ lat: +w[0], lon: +w[1], alt: +w[2], hold: +w[3], land: +w[4] })); MIS.dirty = false; MIS.fcVer = m.ver; MIS.fit = true;
       $("#wpStat").textContent = `Đã tải từ FC: ${MIS.wp.length} điểm`; renderWpTbl(); break;
   }

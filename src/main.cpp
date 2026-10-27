@@ -18,6 +18,8 @@
 #include "missionstore.h"
 #include "mavlink.h"
 #include <esp_log.h>
+#include <esp_cpu.h>
+#include "cpuprof.h"
 
 // ---------------- Trạng thái dùng chung ----------------
 ImuData   gImu;
@@ -61,15 +63,21 @@ bool msgPop(uint8_t& severity, char* buf, size_t len) {
 static void systemTask(void*) {
   uint32_t tBaro = 0, tMag = 0, tBatt = 0, tCrsfTlm = 0, tRetry = 0;
   bool lastLink = false;
+  // Đo thời gian từng chặng (đếm chu kỳ CPU) cho bảng Hệ thống -> Tải CPU
+  uint32_t pc = esp_cpu_get_cycle_count();
+  auto mark = [&](uint8_t k) { uint32_t n = esp_cpu_get_cycle_count(); CpuProf::syAdd(k, n - pc); pc = n; };
   for (;;) {
     uint32_t now = millis();
+    pc = esp_cpu_get_cycle_count();
 
     Crsf::poll();
     if (gRc.link != lastLink) { lastLink = gRc.link; msgPush(gRc.link ? 0 : 1, gRc.link ? "RC: đã kết nối" : "RC: mất kết nối"); }
     if (now - tCrsfTlm >= 50) { tCrsfTlm = now; Crsf::sendTelemetry(); }
 
+    mark(CpuProf::SY_CRSF);
     Gps::poll();
     Mtf::poll();
+    mark(CpuProf::SY_GPS_MTF);
 
     if (gBaro.ok && now - tBaro >= Bmp280::pollMs()) {
       tBaro = now;
@@ -90,13 +98,18 @@ static void systemTask(void*) {
       if (!gMag.ok && (gMag.ok = Qmc5883p::begin())) msgPush(0, "%s OK (0x%02X)", Qmc5883p::chipName(), Qmc5883p::addr);
     }
 
+    mark(CpuProf::SY_I2C);
     Blackbox::loop();
+    mark(CpuProf::SY_BLACKBOX);
+    WebGcs::loop();
+    mark(CpuProf::SY_WEB);
+    Mavlink::loop();
+    mark(CpuProf::SY_MAVLINK);
     Flight::service();
     paramsService();
     MissionStore::service();
-    WebGcs::loop();
-    Mavlink::loop();
     { static uint32_t tB = 0; if (now - tB >= 10) { tB = now; Beeper::update(); } }
+    mark(CpuProf::SY_OTHER);
     vTaskDelay(1);
   }
 }

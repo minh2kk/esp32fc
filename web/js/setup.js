@@ -123,6 +123,89 @@ const toNE = (o, lat, lon) => [(lat - o[0]) * M_LAT, (lon - o[1]) * M_LAT * Math
 const toLL = (o, n, e) => [o[0] + n / M_LAT, o[1] + e / (M_LAT * Math.cos(o[0] * Math.PI / 180))];
 function misScr(w, h, n, e) { const v = MIS.view; return [w / 2 + (e - v.cx) * v.sc, h / 2 - (n - v.cy) * v.sc]; }
 function misWorld(w, h, x, y) { const v = MIS.view; return [v.cy - (y - h / 2) / v.sc, v.cx + (x - w / 2) / v.sc]; }
+/* ------------ bản đồ nền: ô Web Mercator, lưu trong trình duyệt (IndexedDB) để dùng ngoài sân không có mạng ------------ */
+// Chỉ lưu ô người dùng đã xem / bấm "Lưu vùng" (vài trăm ô, không tải hàng loạt). Bộ nhớ gắn với địa chỉ trang
+// (vd http://192.168.4.1): mở trang bằng CÙNG địa chỉ ở nhà và ngoài sân.
+const MAP = {
+  src: (() => { try { return localStorage.getItem("mapSrc") || "off"; } catch (e) { return "off"; } })(),
+  mem: new Map(), db: null, dbTried: false, saved: 0, busy: 0,
+  SRC: {
+    osm: { url: (z, x, y) => `https://tile.openstreetmap.org/${z}/${x}/${y}.png`, max: 19, attr: "© OpenStreetMap contributors" },
+    sat: { url: (z, x, y) => `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${z}/${y}/${x}`, max: 19, attr: "Ảnh: Esri, Maxar, Earthstar Geographics" },
+  },
+};
+$("#mapSrc").value = MAP.src;
+$("#mapSrc").onchange = e => { MAP.src = e.target.value; try { localStorage.setItem("mapSrc", MAP.src); } catch (x) {} S.dirty = true; };
+function mapDb() {
+  if (MAP.db || MAP.dbTried) return Promise.resolve(MAP.db);
+  MAP.dbTried = true;
+  return new Promise(res => {
+    try {
+      const rq = indexedDB.open("fcTiles", 1);
+      rq.onupgradeneeded = () => rq.result.createObjectStore("t");
+      rq.onsuccess = () => { MAP.db = rq.result; res(MAP.db); };
+      rq.onerror = () => res(null);
+    } catch (e) { res(null); }
+  });
+}
+const dbGet = k => mapDb().then(db => db ? new Promise(res => { try { const r = db.transaction("t").objectStore("t").get(k); r.onsuccess = () => res(r.result || null); r.onerror = () => res(null); } catch (e) { res(null); } }) : null);
+const dbPut = (k, v) => mapDb().then(db => { if (db) try { db.transaction("t", "readwrite").objectStore("t").put(v, k); } catch (e) {} });
+function blobImg(b) { return new Promise(res => { const im = new Image(); im.onload = () => res(im); im.onerror = () => res(null); im.src = URL.createObjectURL(b); }); }
+// Lấy ô: bộ nhớ -> IndexedDB -> Internet (lưu lại). Trả về ảnh nếu đã có sẵn, không thì null và tự vẽ lại khi tải xong.
+function mapTile(src, z, x, y, persist = true) {
+  const k = `${src}/${z}/${x}/${y}`, m = MAP.mem.get(k);
+  if (m !== undefined) return m === "wait" || m === "fail" ? null : m;
+  MAP.mem.set(k, "wait"); MAP.busy++;
+  const done = im => { MAP.mem.set(k, im || "fail"); MAP.busy--; S.dirty = true; if (MAP.mem.size > 600) MAP.mem.delete(MAP.mem.keys().next().value); return im; };
+  return void dbGet(k).then(b => b ? blobImg(b).then(done) :
+    fetch(MAP.SRC[src].url(z, x, y)).then(r => { if (!r.ok) throw 0; return r.blob(); })
+      .then(b => { if (persist) { dbPut(k, b); MAP.saved++; } return blobImg(b); }).then(done)
+      .catch(() => { const im = new Image(); im.onload = () => done(im); im.onerror = () => done(null); im.src = MAP.SRC[src].url(z, x, y); })), null;
+}
+const lon2t = (lon, z) => (lon + 180) / 360 * 2 ** z;
+const lat2t = (lat, z) => { const r = lat * Math.PI / 180; return (1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2 * 2 ** z; };
+const t2lon = (x, z) => x / 2 ** z * 360 - 180;
+const t2lat = (y, z) => { const n = Math.PI * (1 - 2 * y / 2 ** z); return Math.atan(Math.sinh(n)) * 180 / Math.PI; };
+function mapZoom(o, sc) { const src = MAP.SRC[MAP.src]; return Math.max(3, Math.min(src.max, Math.round(Math.log2(156543.03 * Math.cos(o[0] * Math.PI / 180) * sc)))); }
+function mapTilesInView(o, w, h, z) {
+  const [n0, e0] = misWorld(w, h, 0, h), [n1, e1] = misWorld(w, h, w, 0), sw = toLL(o, n0, e0), ne = toLL(o, n1, e1);
+  const x0 = Math.floor(lon2t(sw[1], z)), x1 = Math.floor(lon2t(ne[1], z)), y0 = Math.floor(lat2t(ne[0], z)), y1 = Math.floor(lat2t(sw[0], z));
+  return { x0, x1, y0, y1 };
+}
+function drawMapBg(g, w, h, o) {
+  if (MAP.src === "off" || !MAP.SRC[MAP.src]) return false;
+  const z = mapZoom(o, MIS.view.sc), r = mapTilesInView(o, w, h, z);
+  if ((r.x1 - r.x0 + 1) * (r.y1 - r.y0 + 1) > 80) return false;           // phóng quá xa: chỉ vẽ lưới
+  let drawn = 0;
+  for (let x = r.x0; x <= r.x1; x++) for (let y = r.y0; y <= r.y1; y++) {
+    const [aN, aE] = toNE(o, t2lat(y, z), t2lon(x, z)), [bN, bE] = toNE(o, t2lat(y + 1, z), t2lon(x + 1, z));
+    const [sx0, sy0] = misScr(w, h, aN, aE), [sx1, sy1] = misScr(w, h, bN, bE);
+    let im = mapTile(MAP.src, z, x, y), sub = null;
+    if (!im) {                                      // chưa có: tạm dùng ô mức thấp hơn (phóng to một phần)
+      const p = mapTile(MAP.src, z - 1, x >> 1, y >> 1);
+      if (p) { im = p; sub = [(x & 1) * 128, (y & 1) * 128, 128, 128]; }
+    }
+    if (!im) continue;
+    try { sub ? g.drawImage(im, ...sub, sx0, sy0, sx1 - sx0 + 0.5, sy1 - sy0 + 0.5) : g.drawImage(im, sx0, sy0, sx1 - sx0 + 0.5, sy1 - sy0 + 0.5); drawn++; } catch (e) {}
+  }
+  g.fillStyle = "rgba(0,0,0,.55)"; g.font = "10px system-ui"; const at = MAP.SRC[MAP.src].attr, tw = g.measureText(at).width;
+  g.fillRect(w - tw - 10, h - 16, tw + 10, 16); g.fillStyle = "#fff"; g.fillText(at, w - tw - 5, h - 4);
+  $("#mapTxt").textContent = MAP.busy ? "Đang tải bản đồ…" : drawn ? "" : "Chưa có ô bản đồ cho vùng này (cần Internet một lần).";
+  return drawn > 0;
+}
+$("#mapSave").onclick = async () => {
+  const o = misOrigin(); if (!o || MAP.src === "off") { toast("Chọn nền bản đồ / vệ tinh và chờ có vị trí trước", 1); return; }
+  const c = $("#misCv"), r0 = c.getBoundingClientRect(), z0 = mapZoom(o, MIS.view.sc), list = [];
+  for (const z of [z0 - 1, z0, z0 + 1]) { if (z < 3 || z > MAP.SRC[MAP.src].max) continue; const r = mapTilesInView(o, r0.width, r0.height, z); for (let x = r.x0; x <= r.x1; x++) for (let y = r.y0; y <= r.y1; y++) list.push([z, x, y]); }
+  if (list.length > 250) { toast(`Vùng quá rộng (${list.length} ô) — phóng to hơn rồi lưu`, 1); return; }
+  let ok = 0;
+  for (const [z, x, y] of list) {
+    const k = `${MAP.src}/${z}/${x}/${y}`;
+    if (await dbGet(k)) { ok++; continue; }
+    try { const r = await fetch(MAP.SRC[MAP.src].url(z, x, y)); if (r.ok) { await dbPut(k, await r.blob()); ok++; } } catch (e) {}
+  }
+  toast(ok === list.length ? `Đã lưu ${ok} ô bản đồ — ngoài sân mở trang bằng cùng địa chỉ là xem được` : `Lưu được ${ok}/${list.length} ô (thiếu Internet hoặc máy chủ chặn)`, ok === list.length ? 0 : 1);
+};
 function drawMis() {
   const c = $("#misCv"), [g, w, h] = sizeCanvas(c), o = misOrigin(), T = S.T;
   g.clearRect(0, 0, w, h);
@@ -136,9 +219,10 @@ function drawMis() {
     MIS.view = { cx: (e0 + e1) / 2, cy: (n0 + n1) / 2, sc: Math.min(w / Math.max(e1 - e0 + 30, 40), h / Math.max(n1 - n0 + 30, 40)) };
     MIS.fit = false;
   }
-  // lưới 10 m
+  // nền bản đồ (nếu chọn) rồi lưới 10 m
+  const bg = drawMapBg(g, w, h, o);
   const v = MIS.view, step = v.sc * 10 < 14 ? 50 : 10;
-  g.strokeStyle = css("--line"); g.lineWidth = 1; g.beginPath();
+  g.strokeStyle = bg ? "rgba(255,255,255,.25)" : css("--line"); g.lineWidth = 1; g.beginPath();
   const [wn0, we0] = misWorld(w, h, 0, h), [wn1, we1] = misWorld(w, h, w, 0);
   for (let e = Math.ceil(we0 / step) * step; e <= we1; e += step) { const [x] = misScr(w, h, 0, e); g.moveTo(x, 0); g.lineTo(x, h); }
   for (let n = Math.ceil(wn0 / step) * step; n <= wn1; n += step) { const [, y] = misScr(w, h, n, 0); g.moveTo(0, y); g.lineTo(w, y); }

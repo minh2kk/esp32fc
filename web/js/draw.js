@@ -365,3 +365,39 @@ function drawAccIcons() {
   });
 }
 
+
+/* ------------ ghi telemetry ra CSV (Đồ thị → Ghi CSV) ------------ */
+var REC = { on: false, cols: null, rows: [], t0: 0, MAX: 72000 };    // tối đa ~1 giờ ở 20 Hz
+function recFlat(T) {
+  const o = {};
+  for (const [k, v] of Object.entries(T)) {
+    if (k === "t" || k === "f") continue;
+    if (typeof v === "number") o[k] = v;
+    else if (Array.isArray(v)) v.forEach((x, i) => { if (typeof x === "number") o[`${k}_${i}`] = x; else if (Array.isArray(x)) x.forEach((y, j) => { if (typeof y === "number") o[`${k}_${i}_${j}`] = y; }); });
+  }
+  return o;
+}
+function recPush(T) {
+  const o = recFlat(T);
+  if (!REC.cols) REC.cols = Object.keys(o);
+  REC.rows.push([((performance.now() - REC.t0) / 1000).toFixed(3), ...REC.cols.map(k => o[k] ?? "")]);
+  if (REC.rows.length >= REC.MAX) { toast("Đã ghi tối đa 1 giờ — tự dừng", 1); recStop(); }
+  else if (REC.rows.length % 20 === 0) $("#gRec").textContent = `■ Dừng (${Math.round(REC.rows.length / 20)} s)`;
+}
+function recStop() {
+  REC.on = false; $("#gRec").textContent = "● Ghi CSV"; $("#gRec").classList.remove("crit");
+  if (!REC.rows.length) { toast("Chưa nhận được dữ liệu nào", 1); return; }
+  const csv = ["t_s," + REC.cols.join(","), ...REC.rows.map(r => r.join(","))].join("\n");
+  const d = new Date(), p = n => String(n).padStart(2, "0");
+  const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
+  a.download = `esp32fc_tlm_${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}.csv`; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  toast(`Đã lưu ${REC.rows.length} dòng × ${REC.cols.length + 1} cột`);
+  REC.rows = []; REC.cols = null;
+}
+$("#gRec").onclick = () => {
+  if (REC.on) { recStop(); return; }
+  if (!S.conn && !S.demo) { toast("Chưa kết nối FC", 1); return; }
+  REC.on = true; REC.rows = []; REC.cols = null; REC.t0 = performance.now();
+  $("#gRec").textContent = "■ Dừng (0 s)"; $("#gRec").classList.add("crit");
+};

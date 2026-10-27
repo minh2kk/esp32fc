@@ -176,8 +176,10 @@ static volatile bool dlActive = false;
 static void dlUnmapLocked() { if (dlMap) { esp_partition_munmap(dlMapH); dlMap = nullptr; } dlActive = false; }
 static void dlStop() { if (!dlMux) return; xSemaphoreTake(dlMux, portMAX_DELAY); dlUnmapLocked(); xSemaphoreGive(dlMux); }
 
+static void startEncoder();
 void begin() {
   if (!dlMux) dlMux = xSemaphoreCreateMutex();
+  startEncoder();
   for (int i = 0; i < NF; i++) PRED[i] = FIELDS[i].pred;
   // PSRAM: để lại >= 1,5 MB cho WiFi/web
   size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM);
@@ -378,6 +380,45 @@ void loop() {
 }
 
 bool busy() { return saving; }
+
+#ifndef BB_HOST_TEST
+// ---------------- Hàng đợi khung từ vòng rate -> task nén ----------------
+struct QItem { uint8_t kind; uint8_t div; uint32_t odr; int32_t v[NF]; };   // kind: 0 khung, 1 bắt đầu phiên, 2 kết thúc
+static constexpr uint32_t QN = 24;                                         // ~7 KB DRAM ≈ 15 ms log ở 1,6 kHz
+static QItem qBuf[QN] FC_HOT_DATA;
+static volatile uint32_t qW = 0, qR = 0, qDrop = 0;
+static TaskHandle_t encTaskH = nullptr;
+
+static FC_HOT QItem* qSlot(bool ctrl) {
+  uint32_t used = qW - qR;
+  if (used >= QN || (!ctrl && used >= QN - 2)) { qDrop = qDrop + 1; return nullptr; }   // 2 chỗ dành cho bắt đầu/kết thúc
+  return &qBuf[qW % QN];
+}
+static FC_HOT void qCommit() { __sync_synchronize(); qW = qW + 1; }
+FC_HOT void qFrame(const int32_t* v) { QItem* it = qSlot(false); if (!it) return; it->kind = 0; memcpy(it->v, v, sizeof(it->v)); qCommit(); }
+FC_HOT void qStart(uint32_t odrHz, uint8_t div) { QItem* it = qSlot(true); if (!it) return; it->kind = 1; it->odr = odrHz; it->div = div; qCommit(); }
+FC_HOT void qEnd() { QItem* it = qSlot(true); if (!it) return; it->kind = 2; qCommit(); }
+uint32_t qDropped() { return qDrop; }
+
+static void encTask(void*) {
+  for (;;) {
+    while (qR != qW) {
+      QItem& it = qBuf[qR % QN];
+      if (it.kind == 0) log(it.v);
+      else if (it.kind == 1) sessionStart(it.odr, it.div);
+      else sessionEnd();
+      __sync_synchronize();
+      qR = qR + 1;
+    }
+    vTaskDelay(1);                                 // 1 kHz: hàng đợi 24 khung đủ cho log tới 3,2 kHz (+ chậm vài ms)
+  }
+}
+static void startEncoder() {
+  if (!encTaskH) xTaskCreatePinnedToCore(encTask, "bbenc", 3072, nullptr, 2, &encTaskH, CORE_FLIGHT);
+}
+#else
+static void startEncoder() {}
+#endif
 void abortSave() { if (saving) abortReq = true; }
 
 bool saveNow(String& err) {

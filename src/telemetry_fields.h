@@ -230,6 +230,7 @@
   X("bb.6", f, 0, bb.savedSec) \
   X("bb.7", u, 0, bb.flights) \
   X("bb.8", u, 0, bb.unsaved) \
+  X("bb.9", u, 0, Blackbox::qDropped()) \
   X("rth.0", u, 0, gFc.rthState) \
   X("rth.1", u, 0, gFc.rthWhy) \
   X("rth.2", f, 1, gFc.rthTgtAlt) \

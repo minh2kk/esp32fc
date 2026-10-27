@@ -290,9 +290,9 @@ FC_HOT void rateLoop(void*) {
     gFc.tpa = dg.tpa; gFc.antiGrav = dg.ag;
 
     // ---- Blackbox ----
-    // wantLog/divider/sessionStart nằm trên flash: chỉ hỏi 1 lần mỗi lần ARM
-    if (c.armed && !bbOn && !bbChecked) { bbChecked = true; if (Blackbox::wantLog()) { bbDiv = Blackbox::divider(); bbCnt = 0; Blackbox::sessionStart(odrHz, bbDiv); bbOn = true; } }
-    else if (!c.armed) { bbChecked = false; if (bbOn) { Blackbox::sessionEnd(); bbOn = false; } }
+    // wantLog/divider nằm trên flash: chỉ hỏi 1 lần mỗi lần ARM
+    if (c.armed && !bbOn && !bbChecked) { bbChecked = true; if (Blackbox::wantLog()) { bbDiv = Blackbox::divider(); bbCnt = 0; Blackbox::qStart(odrHz, bbDiv); bbOn = true; } }
+    else if (!c.armed) { bbChecked = false; if (bbOn) { Blackbox::qEnd(); bbOn = false; } }
     if (bbOn && ++bbCnt >= bbDiv) {
       bbCnt = 0;
       int32_t v[Blackbox::NF];
@@ -339,7 +339,7 @@ FC_HOT void rateLoop(void*) {
       v[Blackbox::F_YAW_SP] = q(gFc.yawSp, 10);
       v[Blackbox::F_MAG] = q(magBody.x, 1000); v[Blackbox::F_MAG + 1] = q(magBody.y, 1000); v[Blackbox::F_MAG + 2] = q(magBody.z, 1000);
       v[Blackbox::F_GPS_VN] = q(gGps.velN, 100); v[Blackbox::F_GPS_VE] = q(gGps.velE, 100);
-      Blackbox::log(v);
+      Blackbox::qFrame(v);                         // chỉ chép vào hàng đợi; task "bbenc" nén + ghi PSRAM
     }
 
     uint32_t c5 = esp_cpu_get_cycle_count();

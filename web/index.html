@@ -85,9 +85,9 @@
   <h2 class="pt">Nhiệm vụ & dẫn đường tự động</h2>
   <p class="lead">Các chế độ chạy trên nền POSHOLD (cần GPS + la bàn, hoặc flow cho ORBIT/CRUISE) và chỉ bật khi đã cất cánh. Gán công tắc ở <b>Thiết lập → Chế độ</b>: <b>MISSION</b> bay lần lượt các điểm dưới đây, <b>ORBIT</b> bay vòng quanh điểm trước mũi, <b>CRUISE</b> giữ hướng và tốc độ, <b>FOLLOW</b> bám theo người, <b>HEADLESS</b> lái theo hướng lúc ARM. RTH, failsafe và hạ khẩn luôn được ưu tiên; khi bị chen ngang, phải gạt công tắc tắt rồi bật lại mới chạy tiếp.</p>
   <div class="grid g2" style="align-items:start">
-    <div class="panel"><h3>Bản đồ <span class="row"><button class="btn small" id="wpFit">Vừa khung</button></span></h3>
+    <div class="panel"><h3>Bản đồ <span class="row"><select id="mapSrc" title="Bản đồ nền (cần Internet lần đầu; ô đã xem được lưu trong trình duyệt để dùng khi ra sân không có mạng)"><option value="off">Nền: lưới</option><option value="osm">Nền: bản đồ</option><option value="sat">Nền: vệ tinh</option></select><button class="btn small" id="mapSave" title="Lưu các ô bản đồ của vùng đang xem (3 mức phóng) vào trình duyệt để dùng không cần mạng">Lưu vùng</button><button class="btn small" id="wpFit">Vừa khung</button></span></h3>
       <div class="cv sq"><canvas id="misCv" style="touch-action:none;cursor:crosshair"></canvas></div>
-      <div class="small muted" id="misHint" style="margin-top:6px">Bấm vào chỗ trống để thêm điểm, kéo điểm để di chuyển. Lưới 10 m; gốc là home (hoặc vị trí máy khi chưa có home).</div>
+      <div class="small muted" id="misHint" style="margin-top:6px"><span id="mapTxt"></span> Bấm vào chỗ trống để thêm điểm, kéo điểm để di chuyển. Lưới 10 m; gốc là home (hoặc vị trí máy khi chưa có home).</div>
     </div>
     <div class="grid" style="align-content:start">
       <div class="panel"><h3>Điểm bay <span class="pill" id="misPill">—</span></h3>
@@ -494,6 +494,7 @@
     <div class="chips" id="gSel"></div><span class="sp"></span>
     <label class="small">Cửa sổ <select id="gWin"><option value="5">5 s</option><option value="10" selected>10 s</option><option value="30">30 s</option></select></label>
     <button class="btn" id="gPause">Tạm dừng</button>
+    <button class="btn" id="gRec" title="Ghi mọi số liệu telemetry nhận được (~20 lần/giây) rồi tải về file CSV — dùng khi thử trên bàn, không cần blackbox">● Ghi CSV</button>
   </div>
   <div class="panel"><div class="cv wide"><canvas id="gCv"></canvas></div><div class="legend" id="gLeg" style="margin-top:6px"></div></div>
 </section>
@@ -517,7 +518,12 @@
     </div>
   </div>
   <div id="bbView" hidden>
-    <div class="panel" style="margin-top:12px"><h3>Phân tích tự động <span class="small muted" id="bbAutoSt"></span></h3>
+    <div class="panel" style="margin-top:12px" id="bbCmpP" hidden><h3>So sánh với mốc <span class="small muted" id="bbCmpName"></span><button class="btn" id="bbCmpClr" style="margin-left:auto">Bỏ mốc</button></h3>
+      <div class="grid g2" style="align-items:start"><div class="tbl-wrap"><table><thead><tr><th>Chỉ số</th><th class="num">Mốc</th><th class="num">Đang xem</th><th class="num">Thay đổi</th></tr></thead><tbody id="bbCmpM"></tbody></table></div>
+      <div><div class="tbl-wrap"><table><thead><tr><th>Tham số khác nhau</th><th class="num">Mốc</th><th class="num">Đang xem</th></tr></thead><tbody id="bbCmpP2"></tbody></table></div>
+      <p class="small muted" style="margin-top:8px">Đáp ứng bước của mốc vẽ nét đứt trên đồ thị "Đáp ứng bước". Xanh = tốt hơn mốc, đỏ = kém hơn. So sánh công bằng nhất khi bay cùng kiểu (cùng chế độ, cùng độ mạnh gạt cần, gió tương tự).</p></div></div>
+    </div>
+    <div class="panel" style="margin-top:12px"><h3>Phân tích tự động <span class="small muted" id="bbAutoSt"></span><button class="btn" id="bbPin" style="margin-left:auto" title="Lưu kết quả phân tích phiên này làm mốc, rồi mở log / phiên khác để so sánh trước–sau khi chỉnh tham số">Ghim làm mốc so sánh</button></h3>
       <div class="chips bbarea" id="bbAreas"></div>
       <div class="bbf" id="bbFind"></div>
       <div id="bbFixW" hidden style="margin-top:12px">
@@ -548,6 +554,12 @@
       <p class="small muted">Mặc định ESP32 phát WiFi <span class="mono">ESP32S3-FC</span> (mật khẩu <span class="mono">flycontrol</span>). Mở <span class="mono">http://192.168.4.1</span> hoặc <span class="mono">http://esp32fc.local</span>.</p>
     </div>
     <div class="panel"><h3>Thông tin firmware</h3><dl class="kv" id="infoKv"><dt>—</dt><dd>Chưa kết nối</dd></dl></div>
+    <div class="panel" style="grid-column:1/-1"><h3>Tải CPU <span class="small muted" id="cpuNote"></span></h3>
+      <div class="grid g2" style="align-items:start">
+        <div><div id="cpuCores"></div><div id="cpuRate" style="margin-top:12px"></div><div id="cpuAtt" style="margin-top:12px"></div></div>
+        <div><div id="cpuSys"></div><div id="cpuTasks" style="margin-top:12px"></div></div>
+      </div>
+    </div>
     <div class="panel"><h3>WiFi</h3>
       <div class="grid" style="gap:8px">
         <label class="small">Chế độ <select id="wMode"><option value="0">Access Point (phát WiFi riêng)</option><option value="1">Station (vào WiFi nhà, lỗi thì quay về AP)</option></select></label>
@@ -570,7 +582,7 @@
         <tr><td>ICM45686 CS</td><td class="num">10</td><td>FSPI, mode 0, 20 MHz (tự về 10 MHz nếu dây không ổn định)</td></tr>
         <tr><td>ICM45686 MOSI / SCK / MISO</td><td class="num">11 / 12 / 13</td><td>SPI riêng cho IMU</td></tr>
         <tr><td>ICM45686 INT1</td><td class="num">14</td><td>Data-ready, rising edge</td></tr>
-        <tr><td>I2C SDA / SCL</td><td class="num">8 / 9</td><td>QMC5883P + BMP280, 400 kHz</td></tr>
+        <tr><td>I2C SDA / SCL</td><td class="num">8 / 9</td><td>La bàn QMC5883P/L + baro BMP280/388/390, 400 kHz</td></tr>
         <tr><td>GPS RX / TX</td><td class="num">15 / 16</td><td>UART2, 115200 baud (ESP RX ← TX GPS)</td></tr>
         <tr><td>CRSF TX / RX</td><td class="num">17 / 18</td><td>UART1, 420000 baud (ESP TX → RX RP4TD)</td></tr>
         <tr><td>Battery ADC</td><td class="num">1</td><td>Cầu chia 3,3 kΩ / 1 kΩ</td></tr>

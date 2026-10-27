@@ -45,6 +45,12 @@ uint8_t divider();
 void sessionStart(uint32_t odrHz, uint8_t div);
 void log(const int32_t* v);
 void sessionEnd();
+// Vòng rate chỉ CHÉP khung vào hàng đợi (288 byte, ~1 µs); task "bbenc" ưu tiên thấp trên core 1 nén delta + varint
+// và ghi PSRAM trong thời gian rảnh của vòng rate. Hàng đợi đầy (task bị chiếm lâu) thì bỏ khung, không chặn vòng bay.
+void qStart(uint32_t odrHz, uint8_t div);
+void qFrame(const int32_t* v);
+void qEnd();
+uint32_t qDropped();
 
 // ---- core 0 ----
 void loop();                    // gọi từ task hệ thống: kích hoạt lưu flash sau khi disarm

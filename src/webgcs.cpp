@@ -1,6 +1,7 @@
 // Web GCS: WiFi AP/STA, HTTP (trang nhúng gzip), WebSocket telemetry/lệnh, OTA
 #include "webgcs.h"
 #include "telemetry_fields.h"
+#include "cpuprof.h"
 #include <esp_wifi.h>
 #include "config.h"
 #include "state.h"
@@ -32,7 +33,7 @@ static bool otaOk = false;
 // ---- Danh sách client (tự quản lý, không duyệt list nội bộ của thư viện từ task khác) ----
 // div: chỉ gửi 1 trong div khung (tự tăng khi client không nhận kịp, tự giảm khi ổn) -> WiFi yếu vẫn giữ kết nối
 // pendFull: client đã lỡ khung đầy đủ gần nhất -> lần gửi tới dùng khung đầy đủ
-struct Cl { uint32_t id = 0; bool paused = false; uint32_t fullSince = 0; bool fft = false;
+struct Cl { uint32_t id = 0; bool paused = false; uint32_t fullSince = 0; bool fft = false, cpu = false;
             uint8_t div = 1, cnt = 0; uint16_t ok = 0; bool pendFull = true; };
 static constexpr int MAX_CL = 6;
 static Cl cls[MAX_CL];
@@ -57,6 +58,11 @@ static void clPause(uint32_t id, bool p) {
 static void clFft(uint32_t id, bool on) {
   portENTER_CRITICAL(&clMux);
   for (auto& c : cls) if (c.id == id) c.fft = on;
+  portEXIT_CRITICAL(&clMux);
+}
+static void clCpu(uint32_t id, bool on) {
+  portENTER_CRITICAL(&clMux);
+  for (auto& c : cls) if (c.id == id) c.cpu = on;
   portEXIT_CRITICAL(&clMux);
 }
 
@@ -212,6 +218,7 @@ static void handleCmd(AsyncWebSocketClient* c, const char* data, size_t len) {
   else if (!strcmp(cmd, "mag_finish")) { String r; bool ok = Flight::magCalFinish(r); sendAck(c, cmd, ok, r); if (ok) sendParams(nullptr); }
   else if (!strcmp(cmd, "baro_zero")) { Flight::baroZero(); sendAck(c, cmd, true); }
   else if (!strcmp(cmd, "fft_on")) { clFft(c->id(), d["on"] | false); }
+  else if (!strcmp(cmd, "cpu_on")) { clCpu(c->id(), d["on"] | false); }
   else if (!strcmp(cmd, "flow_cal_start")) { bool ok = Flight::flowCalStart(err); sendAck(c, cmd, ok, err); }
   else if (!strcmp(cmd, "flow_cal_finish")) { Flight::flowCalFinish(); sendAck(c, cmd, true, "Đang tính kết quả…"); }
   else if (!strcmp(cmd, "flow_cal_cancel")) { Flight::flowCalCancel(); }
@@ -503,6 +510,21 @@ static void sendFft() {
   for (auto& c : list) if (c.id && c.fft && !c.paused && ws.availableForWrite(c.id)) ws.binary(c.id, b, sizeof(b));
 }
 
+// Tải CPU (trang Hệ thống) — chỉ gửi cho client đang mở bảng, 1 Hz. Bảng task FreeRTOS chỉ lấy khi DISARM.
+static void sendCpu() {
+  Cl list[MAX_CL];
+  portENTER_CRITICAL(&clMux);
+  memcpy(list, cls, sizeof(list));
+  portEXIT_CRITICAL(&clMux);
+  bool any = false;
+  for (auto& c : list) any |= c.id && c.cpu && !c.paused;
+  if (!any) return;
+  static char b[3000];
+  int n = CpuProf::json(b, sizeof(b), !gFc.armed);
+  if (n <= 0) return;
+  for (auto& c : list) if (c.id && c.cpu && !c.paused && ws.availableForWrite(c.id)) ws.text(c.id, b, n);
+}
+
 void loop() {
   static uint32_t lastTl = 0, lastClean = 0, lastFft = 0;
   uint32_t now = millis();
@@ -522,6 +544,7 @@ void loop() {
     }
   } else {
     if (now - lastFft >= 200) { lastFft = now; sendFft(); }
+    { static uint32_t lastCpu = 0; if (now - lastCpu >= 1000) { lastCpu = now; sendCpu(); } }
     uint32_t period = 1000 / (uint32_t)constrain(PRM(TLM_RATE), 2.0f, 50.0f);
     if (now - lastTl >= period) { lastTl = now; sendTelemetry(); }
   }

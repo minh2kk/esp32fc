@@ -210,6 +210,7 @@ function bbAutoDone(d) {
     const cur = S.P[x.p] ? S.P[x.p].v : null, diff = cur != null && Math.abs(cur - x.from) > 1e-6;
     return `<tr><td><input type="checkbox" data-bfx="${i}" checked></td><td class="mono">${x.p}</td><td class="num">${fmtP(x.from)}${diff ? `<div class="small warn">FC hiện ${fmtP(cur)}</div>` : ""}</td><td class="num"><b>${fmtP(x.to)}</b></td><td class="small">${esc(x.why)}</td></tr>`;
   }).join("");
+  bbCmpRender();
 }
 $("#bbFixApply").onclick = () => {
   if (!BBA.r) return;
@@ -218,6 +219,56 @@ $("#bbFixApply").onclick = () => {
   $$("#bbFix [data-bfx]").forEach(c => { if (!c.checked) return; const x = BBA.r.fixes[+c.dataset.bfx]; if (S.P[x.p]) { setPend(x.p, x.to); n++; } else miss++; });
   toast(n ? `Đã thêm ${n} giá trị vào danh sách chờ — bấm Ghi để gửi xuống FC${miss ? ` (${miss} tham số FC không có)` : ""}` : "Không có tham số nào được chọn", n ? 0 : 1);
 };
+
+// ---- So sánh 2 lần bay: ghim kết quả phân tích của một phiên làm mốc, mở log / phiên khác để so trước–sau ----
+const BBC_M = [   // [nhãn, lấy giá trị, đơn vị, số lẻ, hướng tốt: -1 nhỏ hơn tốt, 0 = gần 1,05 tốt (đỉnh bước), null = chỉ xem]
+  ["Rung accel", m => m.vibG, "g", 2, -1],
+  ...[0, 1, 2].map(a => [`Nhiễu gyro ${["Roll", "Pitch", "Yaw"][a]}`, m => m.noise && m.noise[a] && m.noise[a].resid, "°/s", 2, -1]),
+  ...[0, 1].map(a => [`Nhiễu D ${["Roll", "Pitch"][a]}`, m => m.dNoise && m.dNoise[a], "", 3, -1]),
+  ...[0, 1, 2].map(a => [`Bước ${["Roll", "Pitch", "Yaw"][a]}: đỉnh`, m => m.step && m.step[a] && m.step[a].peak, "", 2, 0]),
+  ...[0, 1, 2].map(a => [`Bước ${["Roll", "Pitch", "Yaw"][a]}: trễ 50%`, m => m.step && m.step[a] && m.step[a].t50 != null ? m.step[a].t50 * 1000 : null, "ms", 1, -1]),
+  ["Giữ góc (RMS)", m => m.angle && m.angle.holdRms, "°", 2, -1],
+  ["Giữ độ cao (RMS)", m => m.alt && m.alt.rms, "m", 2, -1],
+  ["Giữ vị trí (RMS)", m => m.pos && m.pos.rms, "m", 2, -1],
+  ["Mixer bão hòa", m => m.satPct, "%", 2, -1],
+  ["Pin sụt khi tăng ga", m => m.batt && m.batt.sagCell50, "V/cell", 3, -1],
+  ["Ga treo", m => m.hover, "", 3, null],
+  ["Vòng rate trung bình", m => m.loop && m.loop.mean, "µs", 0, -1],
+];
+const BBC = { pin: null };
+try { BBC.pin = JSON.parse(localStorage.getItem("bbPinA") || "null"); } catch (e) { BBC.pin = null; }
+function bbPinNow() {
+  if (!BB.log || !BBA.r) { toast("Chưa có kết quả phân tích để ghim", 1); return; }
+  const s = BB.log.sessions[BB.si], st = (BB.stepCache || []).map(r => r ? { y: Array.from(r.y).filter((_, i) => i % 4 === 0).map(v => +v.toFixed(3)), hz: r.hz / 4 } : null);
+  BBC.pin = { name: `${BB.name} · phiên ${BB.si + 1}${BB.a0 > 0 || BB.a1 < 1 ? " (đoạn chọn)" : ""}`, t: Date.now(), params: s.params || {}, m: BBA.r.metrics, step: st };
+  try { localStorage.setItem("bbPinA", JSON.stringify(BBC.pin)); } catch (e) {}
+  toast("Đã ghim làm mốc — mở log hoặc phiên khác để so sánh"); bbCmpRender(); BB.dirty = true;
+}
+$("#bbPin").onclick = bbPinNow;
+$("#bbCmpClr").onclick = () => { BBC.pin = null; try { localStorage.removeItem("bbPinA"); } catch (e) {} bbCmpRender(); BB.dirty = true; };
+function bbCmpRender() {
+  const p = BBC.pin, r = BBA.r;
+  $("#bbCmpP").hidden = !p || !r;
+  if (!p || !r) return;
+  $("#bbCmpName").textContent = `· ${p.name}`;
+  const rows = [];
+  for (const [n, get, u, d, dir] of BBC_M) {
+    let a, b; try { a = get(p.m); } catch (e) {} try { b = get(r.metrics); } catch (e) {}
+    if (a == null && b == null) continue;
+    let cls = "", ch = "—";
+    if (a != null && b != null) {
+      const diff = b - a; ch = (diff > 0 ? "+" : "") + fx(diff, d);
+      if (dir === -1 && Math.abs(diff) > Math.abs(a) * 0.05) cls = diff < 0 ? "ok" : "crit";
+      if (dir === 0) { const ea = Math.abs(a - 1.05), eb = Math.abs(b - 1.05); if (Math.abs(eb - ea) > 0.03) cls = eb < ea ? "ok" : "crit"; }
+    }
+    rows.push(`<tr><td>${n}${u ? ` <span class="small muted">${u}</span>` : ""}</td><td class="num">${a != null ? fx(a, d) : "—"}</td><td class="num">${b != null ? fx(b, d) : "—"}</td><td class="num ${cls}">${ch}</td></tr>`);
+  }
+  $("#bbCmpM").innerHTML = rows.join("") || `<tr><td colspan="4" class="muted">Không có chỉ số chung</td></tr>`;
+  const P0 = p.params || {}, P1 = (BB.log.sessions[BB.si] || {}).params || {}, keys = [...new Set([...Object.keys(P0), ...Object.keys(P1)])];
+  const dif = keys.filter(k => P0[k] == null || P1[k] == null || Math.abs(P0[k] - P1[k]) > Math.max(1e-6, Math.abs(P0[k]) * 1e-4)).sort();
+  $("#bbCmpP2").innerHTML = dif.length ? dif.map(k => `<tr><td class="mono">${k}</td><td class="num">${P0[k] != null ? fmtP(P0[k]) : "—"}</td><td class="num"><b>${P1[k] != null ? fmtP(P1[k]) : "—"}</b></td></tr>`).join("")
+    : `<tr><td colspan="3" class="muted">Tham số giống hệt mốc</td></tr>`;
+}
 
 // ---- vẽ đồ thị thời gian (min/max theo cột điểm ảnh) ----
 function bbDrawTime() {
@@ -416,6 +467,11 @@ function bbDrawStep() {
   g.strokeStyle = css("--mute"); g.setLineDash([4, 3]); g.beginPath(); g.moveTo(L, Y(1)); g.lineTo(L + w, Y(1)); g.stroke(); g.setLineDash([]);
   g.textAlign = "center"; [0, 100, 200, 300, 400, 500].forEach(ms => g.fillText(ms + " ms", Math.min(X(ms / 1000), W - 24), H - 4));
   const cols = ["--s1", "--s2", "--s4"], names = ["Roll", "Pitch", "Yaw"];
+  if (BBC.pin && BBC.pin.step) {                     // mốc so sánh: nét đứt, mờ hơn
+    g.setLineDash([5, 4]); g.globalAlpha = 0.6;
+    BBC.pin.step.forEach((r, a) => { if (!r) return; g.strokeStyle = css(cols[a]); g.lineWidth = 1.5; g.beginPath(); r.y.forEach((v, i) => { const x = X(i / r.hz), y = Y(v); i ? g.lineTo(x, y) : g.moveTo(x, y); }); g.stroke(); });
+    g.setLineDash([]); g.globalAlpha = 1;
+  }
   res.forEach((r, a) => { if (!r) return; g.strokeStyle = css(cols[a]); g.lineWidth = 2; g.beginPath(); r.y.forEach((v, i) => { const x = X(i / r.hz), y = Y(v); i ? g.lineTo(x, y) : g.moveTo(x, y); }); g.stroke(); });
   $("#bbStepLeg").innerHTML = res.map((r, a) => `<span><i style="background:var(${cols[a]})"></i>${names[a]} ${r ? `<b class="mono">đỉnh ${fx(r.peak, 2)} · trễ 50% ${r.t50 != null ? fx(r.t50 * 1000, 0) + " ms" : "—"}</b>` : "(thiếu dữ liệu)"}</span>`).join("");
   const any = res.some(r => r);

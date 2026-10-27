@@ -2,7 +2,7 @@
 // (embed_web.py ghép các file js/*.js theo thứ tự trong index.html thành một <script>)
 /* ======================= DEMO / SIMULATOR ======================= */
 const Demo = (() => {
-  let timer = null, t0 = 0, armed = false, cal = [0, 0, 0, 0], calT = 0, mt = { active: false, v: [0, 0, 0, 0], last: 0 }, P = {}, fftOn = false, bbUsed = 0, bbSaved = 0, bbSaveT = 0, demoAt = { st: 0, ax: 0, prog: 0, have: 0 };
+  let timer = null, t0 = 0, armed = false, cal = [0, 0, 0, 0], calT = 0, mt = { active: false, v: [0, 0, 0, 0], last: 0 }, P = {}, fftOn = false, cpuOn = false, cpuK = 0, bbUsed = 0, bbSaved = 0, bbSaveT = 0, demoAt = { st: 0, ax: 0, prog: 0, have: 0 };
   const base = [21.028511, 105.854167];
   let dMis = [[21.028691, 105.854167, 12, 0, 0], [21.028691, 105.854407, 15, 3, 0], [21.028421, 105.854407, 15, 0, 0], [21.028511, 105.854167, 2, 0, 1]].map(w => w.slice()), dCm = 0, dMap = 0;
   function emit(m) { setTimeout(() => onMsg(m), 0); }
@@ -35,6 +35,12 @@ const Demo = (() => {
     const fm = 120 + 300 * thr, dyn = [fm, 2 * fm, Math.min(600, 3 * fm)].map(v => Math.min(600, v));
     if (armed) bbUsed = Math.min(6.5 * 1048576, bbUsed + 72000 * 0.05);
     const saving = bbSaveT && performance.now() - bbSaveT < 3000; if (bbSaveT && !saving) { bbSaveT = 0; bbSaved = bbUsed; msg(`Blackbox: đã lưu ${(bbUsed / 1024).toFixed(0)} KB vào flash (2.9 s)`); }
+    if (cpuOn && ++cpuK % 20 === 0) {
+      const j = () => 1 + (Math.random() - 0.5) * 0.1;
+      emit({ t: "cpu", at: [38, 21, 34, 12, 9, armed ? 26 : 4, 11].map(v => +(v * j()).toFixed(1)), sy: [9000, 14000, 21000, 1500, 52000, 6000, 3000].map(v => Math.round(v * j())),
+        tk: armed ? undefined : [["rate", 1, 46.5 * j(), 24, 5200], ["dynfft", 1, 3.1 * j(), 1, 2900], ["IDLE1", 1, 50.4, 0, 900], ["attitude", 0, 6.6 * j(), 21, 4100], ["system", 0, 10.7 * j(), 5, 3600],
+          ["async_tcp", 0, 4.2 * j(), 10, 5100], ["wifi", 0, 3.8 * j(), 23, 2700], ["tiT", 0, 1.9 * j(), 18, 2200], ["esc", 0, 0.9, 22, 1800], ["atune", 0, 0, 1, 5900], ["IDLE0", 0, 71.9, 0, 800]] });
+    }
     if (fftOn) {
       const ax = [0, 1, 2].map(a => Array.from({ length: 64 }, (_, k) => { const f = k * 12.5; let v = 8 - f / 60 + (Math.random() - 0.5) * 4; dyn.forEach((d, j) => v += (armed || mtOn ? 28 - j * 9 - a * 4 : 0) * Math.exp(-(((f - d) / 18) ** 2))); return Math.round(v); }));
       emit({ t: "fft", fs: 1600, ax });
@@ -86,6 +92,7 @@ const Demo = (() => {
       case "reboot": msg("Mô phỏng: khởi động lại", 1); break;
       case "demo_arm": armed = !armed; msg(armed ? "ARMED (ANGLE)" : "DISARMED"); break;
       case "fft_on": fftOn = !!o.on; break;
+      case "cpu_on": cpuOn = !!o.on; break;
       case "atune_get": emit({ t: "atune", have: demoAt.have, applied: demoAt.have, saved: 0, st: demoAt.st, ax: [
         { ok: 1, A: 33840, tau: 24, d: 2.5, r2: 0.984, wc: 11.5, pm: 55, old: [42, 70, 28, 20, 60], new: [57.5, 95.8, 51, 36.4, 88.7] },
         { ok: 1, A: 31200, tau: 25, d: 2.5, r2: 0.972, wc: 11.2, pm: 54, old: [46, 75, 32, 23, 65], new: [60.1, 98.0, 54.2, 39.0, 96.2] },

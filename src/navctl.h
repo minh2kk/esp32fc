@@ -29,6 +29,9 @@ class Estimator {
   bool valid = false;
   uint32_t glitches = 0;
   float lastInnovPos = 0, lastInnovVel = 0;
+  // Đặt lại vị trí theo GPS sau khi GPS lệch kéo dài: tăng resets, resetD = độ dời (m). Bộ giữ vị trí dời điểm giữ
+  // theo cùng độ dời để máy KHÔNG bay theo bước nhảy của khung tọa độ.
+  uint32_t resets = 0; float resetD[2] = {0, 0};
 
   void reset(float pn, float pe, float vn, float ve) {
     pos[0] = pn; pos[1] = pe; vel[0] = vn; vel[1] = ve; bias[0] = bias[1] = 0;
@@ -69,7 +72,20 @@ class Estimator {
     lastInnovPos = len2(ep[0], ep[1]); lastInnovVel = len2(ev[0], ev[1]);
     if (lastInnovPos > c.glitchM) {
       glitches++;
-      if (++badRun_ >= 20) reset(pn, pe, vn, ve);   // 2 s liên tục lệch => GPS đúng, mình sai: đặt lại
+      if (++badRun_ >= 20) {                        // 2 s liên tục lệch => GPS đúng, mình sai: đặt lại (báo độ dời)
+        resetD[0] = pn - h.p[0]; resetD[1] = pe - h.p[1]; resets++;
+        float p0 = pos[0] + resetD[0], p1 = pos[1] + resetD[1], v0 = vel[0], v1 = vel[1], b0 = bias[0], b1 = bias[1];
+        reset(p0, p1, v0, v1); bias[0] = b0; bias[1] = b1;    // giữ vận tốc + bias (vẫn đúng), chỉ dời vị trí
+        return false;
+      }
+      // Vị trí nhảy (đa đường, che khuất) nhưng vận tốc Doppler vẫn khớp: dùng vận tốc để không trôi và giữ ước
+      // lượng hợp lệ. Trước đây sau 1,5 s ước lượng mất hiệu lực -> bỏ giữ vị trí, máy trôi theo gió (SITL: 17 m).
+      if (lastInnovVel < 1.0f) {
+        tSinceGps_ = 0;
+        float kv = clampf(c.wVel * clampf(dtg, 0.02f, 0.5f) * accW, 0, 0.8f), kb = clampf(c.wBias * clampf(dtg, 0.02f, 0.5f) * accW, 0, 0.2f);
+        for (int i = 0; i < 2; i++) { vel[i] += kv * ev[i]; bias[i] = clampf(bias[i] - kb * ev[i], -2.0f, 2.0f); }
+        for (auto& hh : hist_) for (int i = 0; i < 2; i++) hh.v[i] += kv * ev[i];
+      }
       return false;
     }
     badRun_ = 0;

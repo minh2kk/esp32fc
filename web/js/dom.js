@@ -60,7 +60,7 @@ function updateDom() {
     $("#bbFlash").textContent = (saved ? `${nfl != null ? nfl + " chuyến · " : ""}${kb(saved)} · ≈ ${fx(ssec, 0)} s` : "Trống") +
       (unsaved > 0 && st !== 2 ? ` · chưa lưu ${kb(unsaved)}` : "");
     const r = Math.round(pval("BB_RATE") ?? 2), odr = (pval("IMU_ODR") ?? 1) > 0.5 ? 3200 : 1600;
-    $("#bbRate").textContent = r ? `${Math.round(odr / r)} Hz (mỗi ${r} vòng)` : "Tắt";
+    $("#bbRate").textContent = (r ? `${Math.round(odr / r)} Hz (mỗi ${r} vòng)` : "Tắt") + (T.bb[9] ? ` · bỏ ${T.bb[9]} khung (hàng đợi đầy)` : "");
     $("#bbProg").style.width = (st === 3 ? pct : cap ? used / cap * 100 : 0) + "%";
     const busy = T.arm || st === 3;
     $("#bbGetRam").disabled = busy || !used; $("#bbGetFlash").disabled = busy || !saved; $("#bbSave").disabled = busy || !used; $("#bbErase").disabled = busy;
@@ -266,9 +266,46 @@ function frame(ts) {
   }
   const fftVis = onPg("tune", "filt") && S.conn;
   if (fftVis !== S.fftOn) { S.fftOn = fftVis; if (S.conn) send({ cmd: "fft_on", on: fftVis }); }
+  const cpuVis = onPg("system") && S.conn;
+  if (cpuVis !== S.cpuOn) { S.cpuOn = cpuVis; if (S.conn) send({ cmd: "cpu_on", on: cpuVis }); }
+  if (cpuVis && S.cpuDirty) { S.cpuDirty = false; renderCpu(); }
   if (P === "bb" && BB.dirty) { BB.dirty = false; bbDrawAll(); }
   if (ts - lastDom > 100) { lastDom = ts; updateDom(); }
   requestAnimationFrame(frame);
 }
 addEventListener("resize", () => { drawAccIcons.done = false; S.dirty = true; });
 
+
+// ---- Tải CPU (Hệ thống): task FreeRTOS theo core, chặng vòng attitude, chặng task hệ thống, vòng rate ----
+const CPU_AT = ["IMU + AHRS", "Độ cao", "Ước lượng vị trí", "RC + chế độ + ARM", "An toàn + RTH", "Điều hướng / giữ vị trí", "Ga + chạm đất + gửi core 1"];
+const CPU_SY = ["CRSF (tay điều khiển)", "GPS + laser/flow", "I2C: baro, la bàn, pin", "Blackbox (lưu flash)", "Web GCS", "MAVLink", "Khác"];
+const CPU_TASK = { rate: "Vòng rate", attitude: "Vòng attitude", dynfft: "FFT notch động", atune: "AutoTune", system: "Task hệ thống", async_tcp: "Web (AsyncTCP)",
+  wifi: "WiFi", tiT: "TCP/IP (lwIP)", esc: "ESC (RMT)", IDLE0: "Rảnh core 0", IDLE1: "Rảnh core 1", sys_evt: "Sự kiện hệ thống", ipc0: "IPC core 0", ipc1: "IPC core 1", esp_timer: "Bộ định thời" };
+function renderCpu() {
+  const m = S.cpu; if (!m) return;
+  const bar = (pct, cls) => `<div class="prog" style="margin:4px 0 8px"><i style="width:${Math.min(100, Math.max(0, pct)).toFixed(1)}%${cls ? ";background:var(--" + cls + ")" : ""}"></i></div>`;
+  const col = p => p > 85 ? "crit" : p > 65 ? "warn" : "";
+  const tk = m.tk;
+  $("#cpuNote").textContent = tk ? "· cập nhật 1 lần/giây" : "· đang ARM: chỉ đo chặng (bảng task chỉ lấy khi DISARM để không làm trễ vòng bay)";
+  if (tk) {
+    const idle = c => (tk.find(t => t[0] === "IDLE" + c) || [0, 0, 100])[2];
+    setH($("#cpuCores"), [0, 1].map(c => { const load = 100 - idle(c); return `<div class="row" style="justify-content:space-between"><b>Core ${c}</b><span class="tnum ${col(load)}">${fx(load, 1)} %</span></div>${bar(load, col(load) || null)}`; }).join("") +
+      `<p class="small muted">Core 1 chỉ có vòng rate + FFT; core 0 gánh mọi thứ còn lại (WiFi, web, cảm biến, vòng attitude).</p>`);
+    const rows = tk.filter(t => t[2] >= 0.05 && !/^IDLE/.test(t[0])).sort((a, b) => b[2] - a[2]).slice(0, 14);
+    setH($("#cpuTasks"), `<div class="tbl-wrap"><table><thead><tr><th>Task</th><th class="num">Core</th><th class="num">% core</th><th class="num">Ưu tiên</th><th class="num">Stack trống</th></tr></thead><tbody>` +
+      rows.map(t => `<tr><td>${CPU_TASK[t[0]] || t[0]}<span class="small muted"> ${CPU_TASK[t[0]] ? t[0] : ""}</span></td><td class="num">${t[1] < 0 ? "–" : t[1]}</td><td class="num">${fx(t[2], 1)}</td><td class="num">${t[3]}</td><td class="num ${t[4] < 512 ? "crit" : t[4] < 1024 ? "warn" : ""}">${t[4]} B</td></tr>`).join("") + `</tbody></table></div>`);
+  } else { setH($("#cpuCores"), ""); setH($("#cpuTasks"), ""); }
+  const at = m.at || [], atT = at.reduce((a, b) => a + b, 0), atB = 2000;
+  setH($("#cpuAtt"), `<div class="tbl-wrap"><table><thead><tr><th>Vòng attitude 500 Hz (core 0)</th><th class="num">µs / vòng</th></tr></thead><tbody>` +
+    CPU_AT.map((n, i) => `<tr><td>${n}</td><td class="num">${fx(at[i], 1)}</td></tr>`).join("") +
+    `<tr><td><b>Tổng</b> (ngân sách ${atB} µs)</td><td class="num ${col(atT / atB * 100)}">${fx(atT, 0)} · ${fx(atT / atB * 100, 1)} %</td></tr></tbody></table></div>`);
+  const sy = m.sy || [], syT = sy.reduce((a, b) => a + b, 0);
+  setH($("#cpuSys"), `<div class="tbl-wrap"><table><thead><tr><th>Task hệ thống (core 0)</th><th class="num">% core 0</th></tr></thead><tbody>` +
+    CPU_SY.map((n, i) => `<tr><td>${n}</td><td class="num">${fx((sy[i] || 0) / 1e4, 2)}</td></tr>`).join("") +
+    `<tr><td><b>Tổng</b></td><td class="num">${fx(syT / 1e4, 1)}</td></tr></tbody></table></div>`);
+  const T = S.T;
+  if (T && T.lt) {
+    const odr = (pval("IMU_ODR") ?? 1) > 0.5 ? 3200 : 1600, budget = 1e6 / odr, tot = T.lt.slice(0, 5).reduce((a, b) => a + b, 0), p = tot / budget * 100;
+    setH($("#cpuRate"), `<div class="row" style="justify-content:space-between"><b>Vòng rate ${odr} Hz (core 1)</b><span class="tnum ${col(p)}">${fx(tot, 0)} / ${fx(budget, 0)} µs · ${fx(p, 0)} %</span></div>${bar(p, col(p) || null)}<p class="small muted">Chi tiết từng chặng: Tuning → PID.</p>`);
+  }
+}

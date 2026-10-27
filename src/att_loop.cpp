@@ -1,6 +1,7 @@
 // CORE 0 — AHRS Mahony + vòng attitude 500 Hz: RC, chế độ bay, arming, an toàn, độ cao,
 // điều hướng ngang, tự cất/hạ cánh -> setpoint rate gửi sang core 1.
 #include "flight_int.h"
+#include "cpuprof.h"
 
 namespace Flight {
 
@@ -28,6 +29,13 @@ static double gpsAlt0 = 0;          // độ cao GPS (MSL) tương ứng mốc 0
 static bool gpsAlt0Set = false;
 
 static FC_INLINE float invSqrt(float x) { return FM::rsqrt(x); }   // chỉ nhân/cộng, không gọi sqrtf + chia
+// cos/sin độ từ thiên: chỉ tính lại khi MAG_DECL đổi (trước đây 2–3 cặp cosf/sinf mỗi vòng 500 Hz, hàm newlib trên flash)
+static float declC = 1, declS = 0, declP = 1e9f;
+static inline void declCS(float& c, float& s) {
+  float d = PRM(MAG_DECL);
+  if (d != declP) { declP = d; declC = cosf(d * DEG_TO_RAD); declS = sinf(d * DEG_TO_RAD); }
+  c = declC; s = declS;
+}
 
 // ------------------------------------------------------------------
 //  Mahony AHRS (core 0) — gyro rad/s, khung FLU
@@ -139,7 +147,7 @@ void attitudeLoop(void*) {
   static Alt::Hold hold;
   static Alt::HoverLearner hover;
   float lastThrLevel = 0, blendFrom = 0, blendT = 0;
-  float landT = 0; bool landDisarmReq = false, fsCanDescend = false, navReadyStable = false;
+  float landT = 0, gndT = 0, battDt = 0; bool battCritL = false; bool landDisarmReq = false, fsCanDescend = false, navReadyStable = false;
   static Nav::Rth rth;
   Nav::Rth::Out rthOut;
   bool rthBlocked = false, rthEmerg = false, navBanned = false, rthByFs = false;
@@ -161,9 +169,13 @@ void attitudeLoop(void*) {
   // AutoTune (vòng attitude điều phối)
   loadAngleConfig(acfg);
 
+  // Đo thời gian từng chặng (đếm chu kỳ CPU, ~0,1 µs mỗi lần đánh dấu) — hiện ở Hệ thống → Tải CPU
+  uint32_t acyc[CpuProf::AT_N] = {}, pc = 0, usSum = 0; uint8_t pcur = 0;
+  auto pmark = [&](uint8_t next) { uint32_t n = esp_cpu_get_cycle_count(); acyc[pcur] += n - pc; pc = n; pcur = next; };
   for (;;) {
     vTaskDelayUntil(&lastWake, pdMS_TO_TICKS(2));
     uint32_t t0 = micros();
+    pc = esp_cpu_get_cycle_count(); pcur = CpuProf::AT_IMU_AHRS;
     float dtWall = constrain((t0 - lastUs) * 1e-6f, 0.0005f, 0.05f);
     lastUs = t0;
 
@@ -231,7 +243,7 @@ void attitudeLoop(void*) {
       if (!gpsAccOk) { dynN *= 0.99f; dynE *= 0.99f; dynD *= 0.99f; }
       bool magOkA = PRM(MAG_ENABLE) > 0.5f && gMag.ok && !gMag.mismatch;
       if (gpsAccOk && magOkA && gFc.armed) {
-        float d = PRM(MAG_DECL) * DEG_TO_RAD, cd = cosf(d), sd = sinf(d);
+        float cd, sd; declCS(cd, sd);
         float ex = dynN * cd + dynE * sd, ey = -(-dynN * sd + dynE * cd), ez = -dynD;     // khung đất (bắc từ, tây, lên)
         ex = constrain(ex, -15.0f, 15.0f); ey = constrain(ey, -15.0f, 15.0f); ez = constrain(ez, -15.0f, 15.0f);
         // R (thân -> đất) từ quaternion; thân = Rᵀ·đất
@@ -266,6 +278,7 @@ void attitudeLoop(void*) {
       }
     }
 
+    pmark(CpuProf::AT_ALT);
     // ---- Độ cao: accel + baro (+ vận tốc đứng GPS), bộ lọc bù 3 bậc có ước lượng bias accel ----
     float upZ = q0 * q0 - q1 * q1 - q2 * q2 + q3 * q3;             // cos(góc nghiêng)
     float tiltDeg = acosf(constrain(upZ, -1.0f, 1.0f)) * RAD_TO_DEG;
@@ -385,6 +398,7 @@ void attitudeLoop(void*) {
     gFc.rfOk = rfOk; gFc.surface = surface; gFc.rfAgl = rfE.alt; gFc.rfVz = rfE.vz; gFc.altCtrl = ctrlAlt;
     gFc.rfSteps = rfE.steps; gFc.rfSpikes = rfE.spikes;
 
+    pmark(CpuProf::AT_NAV_EST);
     // ---- Vị trí ngang: accel đất (bắc thật / đông) + GPS ----
     bool magGood = PRM(MAG_ENABLE) > 0.5f && gMag.ok && !gMag.mismatch;
     bool gpsGood = false;
@@ -394,7 +408,7 @@ void attitudeLoop(void*) {
       float r20 = 2.0f * (q1 * q2 + q0 * q3), r21 = q0 * q0 - q1 * q1 + q2 * q2 - q3 * q3, r22 = 2.0f * (q2 * q3 - q0 * q1);
       float aMagN = (r10 * a.x + r11 * a.y + r12 * a.z) * 9.80665f;
       float aMagE = -(r20 * a.x + r21 * a.y + r22 * a.z) * 9.80665f;
-      float d = PRM(MAG_DECL) * DEG_TO_RAD, cd = cosf(d), sd = sinf(d);
+      float cd, sd; declCS(cd, sd);
       float aN = aMagN * cd - aMagE * sd, aE = aMagN * sd + aMagE * cd;     // xoay sang bắc thật
       static bool flowGood = false;
       if (magGood || flowGood) navE.predict(aN, aE, dt); else navE.invalidate();
@@ -514,6 +528,15 @@ void attitudeLoop(void*) {
             static uint32_t lastG = 0;
             if (millis() - lastG > 3000) { lastG = millis(); msgPush(1, "GPS nhảy %.0f m — bỏ qua mẫu", navE.lastInnovPos); }
           } else if (!wasValid) msgPush(0, "Điều hướng: ước lượng vị trí sẵn sàng");
+          // GPS lệch kéo dài -> ước lượng dời theo GPS: giữ vị trí dời điểm giữ cùng độ dời (máy treo yên tại chỗ thật,
+          // không lao theo bước nhảy). RTH / mission giữ đích tuyệt đối (home, waypoint).
+          static uint32_t navResetSeen = 0;
+          if (navE.resets != navResetSeen) {
+            navResetSeen = navE.resets;
+            if (navC.active && !rth.active() && !navMode) { navC.tgt[0] += navE.resetD[0]; navC.tgt[1] += navE.resetD[1]; }
+            msgPush(1, "GPS lệch %.0f m quá 2 s — đặt lại vị trí theo GPS%s", Nav::len2(navE.resetD[0], navE.resetD[1]),
+                    navC.active && !rth.active() && !navMode ? ", giữ nguyên chỗ đang treo" : "");
+          }
         }
         // Khoảng cách / hướng về home (cho web, CRSF)
         if (gFc.homeLat != 0 || gFc.homeLon != 0) {
@@ -530,7 +553,7 @@ void attitudeLoop(void*) {
           if (gFc.armed && airborne && gpsGood && magGood && gs.velValid && tiltDeg < 35.0f && upZ > 0.5f) {
             float zN = 2 * (q1 * q3 + q0 * q2), zW = 2 * (q2 * q3 - q0 * q1);
             float tN = 9.80665f * zN / upZ, tE = -9.80665f * zW / upZ;           // khung từ (bắc, đông)
-            float d = PRM(MAG_DECL) * DEG_TO_RAD, cd = cosf(d), sd = sinf(d);
+            float cd, sd; declCS(cd, sd);
             float fN = tN * cd - tE * sd - dynN, fE = tN * sd + tE * cd - dynE;
             we.add(gs.velN, gs.velE, fN, fE, wt);
             gFc.windN = we.wN; gFc.windE = we.wE; gFc.windOk = we.ok;
@@ -549,6 +572,7 @@ void attitudeLoop(void*) {
                      (navC.braking ? 128 : 0) | (flowGood ? 256 : 0) | (gFc.rfOk ? 512 : 0) | (gFc.surface ? 1024 : 0);
     }
 
+    pmark(CpuProf::AT_RC_ARM);
     // ---- RC + chế độ theo dải kênh (kiểu INAV) ----
     uint16_t ch[16];
     portENTER_CRITICAL(&gRcMux);
@@ -616,7 +640,7 @@ void attitudeLoop(void*) {
         hover.est = PRM(ALT_HOVER); hover.learned = false; hover.stableT = 0;
         gMotorTest.active = false;
         af.stop(); autoSwPrev = (box & BOXBIT(BOX_AUTO)) != 0;
-        crashD.reset(); battM.reset(); motF.t = 0; autoRth = forceLand = false; crashDisarm = false; nhAlt = nhPos = false;
+        crashD.reset(); battM.reset(); battDt = 0; battCritL = false; motF.t = 0; autoRth = forceLand = false; crashDisarm = false; nhAlt = nhPos = false;
         armYaw = gAtt.yaw; navMode = 0; misLand = false; navNeedOff = (box & AUTONAV) != 0; misVer = 0xFFFF;
         flowHomeSet = navE.valid; flowHome[0] = navE.pos[0]; flowHome[1] = navE.pos[1];   // home theo flow (trong nhà, không GPS)
         msgPush(0, "ARMED (%s%s)", modeName(mode), wantAlt ? " + ALTHOLD" : "");
@@ -722,6 +746,7 @@ void attitudeLoop(void*) {
     else if (flowHomeSet) { homeNE[0] = flowHome[0]; homeNE[1] = flowHome[1]; }
     float homeDistNE = hypotf(navE.pos[0] - homeNE[0], navE.pos[1] - homeNE[1]);
 
+    pmark(CpuProf::AT_SAFETY);
     // ---- An toàn: va chạm, motor hỏng, pin, hàng rào ----
     {
       float aG = FM::sqrt_(a.x * a.x + a.y * a.y + a.z * a.z);
@@ -751,7 +776,10 @@ void attitudeLoop(void*) {
                 PRM(MOT_FAIL_ACT) > 0.5f ? " — HẠ CÁNH" : "");
         if (PRM(MOT_FAIL_ACT) > 0.5f) forceLand = true;
       }
-      bool battCrit = battM.update(gBatt.cellV, PRM(BATT_CRIT), flying, dtWall);
+      // Theo dõi pin 10 Hz (hồi quy dùng double + exp: phần mềm trên ESP32-S3, ~vài chục µs — trước đây chạy 500 Hz)
+      battDt += dtWall;
+      if (battDt >= 0.1f) { battCritL = battM.update(gBatt.cellV, PRM(BATT_CRIT), flying, battDt); battDt = 0; }
+      bool battCrit = battCritL;
       gFc.battRemainS = battM.remainS;
       bool canRth = hasHome && navReadyStable && !navBanned;
       if (flying && millis() > autoRthCoolMs && !rth.active() && !forceLand && !fsLanding) {
@@ -832,6 +860,7 @@ void attitudeLoop(void*) {
     if (emergLand) misLand = false;
     if (af.active() && (rth.active() || emergLand)) { af.stop(); msgPush(1, "AUTO: nhường cho RTH"); }   // RTH công tắc bị hủy: tự hạ, phi công vẫn lái ngang được
 
+    pmark(CpuProf::AT_NAV_CTRL);
     // ---- Giữ vị trí GPS ----
     // Cho phép khi: công tắc POSHOLD (hoặc failsafe đang hạ), đã cất cánh, AltHold đang chạy,
     // và GPS + la bàn + baro + ước lượng đều đạt liên tục >= 2 s.
@@ -990,8 +1019,11 @@ void attitudeLoop(void*) {
     }
 
     // Xóa I khi còn trên đất (chưa cất cánh và ga dưới 80% ga treo): không tích lũy I khi mặt đất đỡ máy
+    // gndT > 0: đang hạ tự động mà máy đã đứng yên theo chiều đứng, ga ở đáy = đã chạm đất (chưa đủ 1 s để kết luận).
+    // Xóa I ngay: nếu không, I của vòng rate / vòng góc tiếp tục tích lũy khi chân máy chống đất -> motor lệch nhau,
+    // máy giật / xoay trên đất, "đứng yên" không bao giờ đủ 1 s (SITL: 8 s mới DISARM được, nay ~1,3 s).
     bool resetI = !gFc.armed || (!airborne && (thrStick < 0.05f || lastThrLevel < hover.est * 0.8f)) ||
-                  af.state == AutoFly::AF_SPOOL || af.state == AutoFly::AF_TOUCH;
+                  af.state == AutoFly::AF_SPOOL || af.state == AutoFly::AF_TOUCH || gndT > 0.15f;
     float rateSp[3];
     float stick[2] = {sR, sP};
     float stickRate[2] = {sR * PRM(RC_RATE_RP), sP * PRM(RC_RATE_RP)};
@@ -1021,6 +1053,7 @@ void attitudeLoop(void*) {
       gFc.yawSp = navYaw < 0 ? navYaw + 360.0f : navYaw;
     }
 
+    pmark(CpuProf::AT_OUT);
     // ---- Ga ----
     float idle = PRM(MOT_IDLE), tmax = PRM(MOT_MAX);
     float thrManual = idle + thrStick * (tmax - idle);
@@ -1110,6 +1143,9 @@ void attitudeLoop(void*) {
         blendT -= dtWall;
       }
     }
+    // Đã chạm đất (đang đếm chạm đất / đã báo nằm đất): không để điểm giữ độ cao chìm tiếp dưới mặt đất. Trước đây
+    // đích chạy tới −3 m khi còn kéo cần xuống; đẩy ga lên để cất lại phải chờ vài giây cho đích leo về (SITL).
+    if (hold.active && (gndT > 0.3f || gFc.landed) && hold.target < ctrlAlt - 0.3f) hold.target = ctrlAlt - 0.3f;
     lastThrLevel = thrLevel;
     // Học ga treo cả khi đang AltHold ổn định (chuyển dần phần I sang ga treo): lần bật sau / failsafe / RTH chuẩn hơn
     if (hold.active && gFc.armed && airborne && !fsLanding && !rth.active() && PRM(ALT_HOVER_LRN) > 0.5f && tiltDeg < 15.0f) {
@@ -1121,9 +1157,14 @@ void attitudeLoop(void*) {
     // Điều kiện: đang yêu cầu hạ (AltHold/failsafe) mà máy không hạ được nữa, hoặc ga tay ở đáy;
     // vận tốc đứng ~0, không xoay, không nghiêng nhiều; giữ liên tục 1 s (tự động) / 2 s (tay).
     {
-      float gyroMag = FM::sqrt_(g.x * g.x + g.y * g.y + g.z * g.z);
+      // gyro lọc 3 Hz: một cú giật ngắn khi chân chạm đất không làm mất cả 1 s đếm "đứng yên"
+      static float gLx = 0, gLy = 0, gLz = 0, aL = 0, thrBase = 0, stuckT = 0, thrF = 0;
+      float kq = constrain(dtWall * 6.2831853f * 3.0f, 0.0f, 1.0f);
+      gLx += (g.x - gLx) * kq; gLy += (g.y - gLy) * kq; gLz += (g.z - gLz) * kq; aL += (ctrlAcc - aL) * kq;
+      float gyroMag = FM::sqrt_(gLx * gLx + gLy * gLy + gLz * gLz);
       bool still = fabsf(ctrlVz) < 0.3f && gyroMag < 25.0f && tiltDeg < 25.0f;
       bool autoDesc = hold.active && hold.velSp < -0.25f && ctrlVz > hold.velSp + 0.2f && thrLevel < hover.est * 0.85f;
+      gndT = (gFc.armed && airborne && autoDesc && fabsf(ctrlVz) < 0.3f && tiltDeg < 25.0f && !(rfOk && rfE.alt > 0.35f)) ? gndT + dtWall : 0;
       if (rfOk && rfE.alt > 0.35f) autoDesc = false;           // laser thấy còn cao: chưa thể là chạm đất
       bool manualLow = !hold.active && !fsLanding && thrStick < 0.05f;
       bool cand = gFc.armed && airborne && still && (autoDesc || manualLow) && (!af.active() || af.state == AutoFly::AF_LAND);
@@ -1138,13 +1179,15 @@ void attitudeLoop(void*) {
       // Vật lý: trên không, ga TĂNG thêm 20% ga treo phải sinh gia tốc lên >= 2 m/s². Ga tăng mà gia tốc đứng
       // gần 0 (< 25% mức phải có), máy không xoay, liên tục 0,4 s => mặt đất đang đỡ máy.
       // (Không dùng "ga > k × ga treo": pin sụt thì bay thật vẫn cần ga cao hơn ga treo đã học.)
-      static float gLx = 0, gLy = 0, gLz = 0, aL = 0, thrBase = 0, stuckT = 0;
-      float kq = constrain(dtWall * 6.2831853f * 3.0f, 0.0f, 1.0f);
-      gLx += (g.x - gLx) * kq; gLy += (g.y - gLy) * kq; gLz += (g.z - gLz) * kq; aL += (ctrlAcc - aL) * kq;
-      thrBase = thrLevel < thrBase ? thrLevel : thrBase + (thrLevel - thrBase) * constrain(dtWall / 1.5f, 0.0f, 1.0f);
-      float excess = thrLevel - thrBase, expectAcc = excess / fmaxf(hover.est, 0.1f) * 9.80665f;
+      // Ga lọc 3 Hz: trước đây so ga tức thời với đáy tức thời -> nhiễu ga ±0,05 khi gió giật làm "đáy" thấp giả, treo
+      // yên trên không cũng thành "ga tăng mà không tăng tốc" -> bỏ AltHold giữa trời, rơi 1,7 m/s (SITL gps_glitch).
+      thrF += (thrLevel - thrF) * kq;
+      thrBase = thrF < thrBase ? thrF : thrBase + (thrF - thrBase) * constrain(dtWall / 1.5f, 0.0f, 1.0f);
+      float excess = thrF - thrBase, expectAcc = excess / fmaxf(hover.est, 0.1f) * 9.80665f;
       bool quiet = FM::sqrt_(gLx * gLx + gLy * gLy + gLz * gLz) < 25.0f && tiltDeg < 30.0f;
-      bool stuck = gFc.armed && airborne && hold.active && millis() - takeoffMs > 3000 && !rth.active() && quiet &&
+      // + bộ giữ độ cao phải ĐANG đòi đi lên (kẹt đất: ước lượng tưởng đang rơi -> đòi leo); treo yên thì không
+      bool wantUp = hold.velSp > 0.15f || hold.accSp > 1.0f;
+      bool stuck = gFc.armed && airborne && hold.active && millis() - takeoffMs > 3000 && !rth.active() && quiet && wantUp &&
                    excess > 0.2f * hover.est && aL < 0.25f * expectAcc && !(rfOk && rfE.alt > 0.35f);
       stuckT = stuck ? stuckT + dtWall : 0;
       if (stuckT > 0.4f) {
@@ -1210,13 +1253,16 @@ void attitudeLoop(void*) {
     ctrl = c;
     portEXIT_CRITICAL(&ctrlMux);
 
+    pmark(pcur);
     uint32_t us = micros() - t0;
-    maxUs = max(maxUs, us);
+    maxUs = max(maxUs, us); usSum += us;
     statN++;
     if (millis() - statT >= 1000) {
       gFc.attHz = statN * 1000.0f / (millis() - statT);
-      gFc.attUs = us; gFc.attMaxUs = maxUs;
-      statN = 0; maxUs = 0; statT = millis();
+      gFc.attUs = usSum / statN; gFc.attMaxUs = maxUs;          // trung bình (trước đây là vòng cuối)
+      CpuProf::atPublish(acyc, statN);
+      for (auto& x : acyc) x = 0;
+      statN = 0; maxUs = 0; usSum = 0; statT = millis();
     }
   }
 }

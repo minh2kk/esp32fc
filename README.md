@@ -174,6 +174,9 @@ Hai core trao đổi qua 2 cấu trúc dữ liệu bảo vệ bằng spinlock (s
 | `src/autotune.h` | AutoTune: kích thích, nhận dạng mô hình, thiết kế PID |
 | `src/mtf.cpp`, `src/mtf_proto.h` | Driver MTF-01P (MicoLink / MSP / MAVLink) |
 | `src/webgcs.cpp` | WiFi, WebSocket, OTA |
+| `src/telemetry_fields.h` | Bảng trường telemetry nhị phân (một dòng mỗi trường) |
+| `src/cpuprof.h/.cpp` | Đo tải CPU: task FreeRTOS theo core, chặng vòng attitude, chặng task hệ thống |
+| `test/sitl/` | SITL: chạy chính code bay trên PC với mô hình quad, gió, cảm biến nhiễu (`bash test/sitl/run.sh`) |
 | `web/index.html` | Khung HTML các trang GCS |
 | `web/style.css` | Giao diện (theme sáng/tối, bố cục điện thoại) |
 | `web/js/core.js` | Tiện ích DOM, theme, điều hướng, kết nối WebSocket, nhận gói |
@@ -529,6 +532,19 @@ Kiểm chứng: build sạch; `test/sim_fastmath.cpp` (sai số toán nhanh, PT1
 - **Điện thoại:** thanh điều hướng ở đáy màn hình, dải đèn báo cuộn ngang, HUD co giãn theo bề rộng.
 - **Không tải font từ Internet** (ngoài sân dùng WiFi của FC, không có Internet: trước đây trình duyệt chờ font hết hạn mới hiện chữ).
 - **Nhẹ hơn:** chỉ cập nhật phần đang nhìn thấy, chỉ ghi DOM khi giá trị đổi, canvas chỉ vẽ khi có dữ liệu mới, không đọc lại bố cục / style mỗi khung hình. Đo bằng Chrome (5 s ở trang Bay, telemetry 20 Hz): luồng chính bận 1,23 s → 0,53 s, script 0,28 s → 0,09 s, tính bố cục 0,18 s → 0,08 s.
+
+### Đo tải CPU, SITL, tối ưu theo số đo (27/10/2026)
+
+- **Hệ thống → Tải CPU**: % tải từng core và từng task FreeRTOS (vòng rate, attitude, WiFi, web, FFT…, kèm stack còn trống), thời gian từng chặng vòng attitude (µs/vòng so với ngân sách 2 000 µs), từng chặng task hệ thống (CRSF, GPS + flow, I2C, blackbox, web, MAVLink) và vòng rate. Bảng task chỉ lấy khi DISARM và chỉ khi trang đang mở (lấy bảng phải khóa nhân FreeRTOS vài chục µs); chặng đo bằng bộ đếm chu kỳ CPU nên luôn có, kể cả khi bay. `attUs` giờ là trung bình (trước là vòng cuối).
+- **SITL** (`test/sitl/`): biên dịch nguyên `rate_loop.cpp`, `att_loop.cpp`, `flight.cpp`, `calibration.cpp`, `autotune_ctl.cpp`, `params.cpp` cho PC; task FreeRTOS chạy lần lượt theo đồng hồ ảo (IMU 3,2 kHz -> ngắt -> vòng rate; attitude 2 ms), mô hình quad 6 bậc tự do (lực đẩy cong, motor trễ 30 ms, cản gió, mặt đất), IMU/baro/la bàn/GPS 10 Hz trễ 100 ms có nhiễu, phi công ảo. 7 kịch bản (≈ 40 s chạy tất cả): `poshold_rth` (AltHold, POSHOLD gió 3 m/s, bay tới rồi thả cần, RTH về hạ, tự DISARM), `failsafe_land`, `angle_steps`, `auto_takeoff`, `gps_glitch`, `wind_strong` (8 m/s), `stuck_ground`. Kết quả: giữ độ cao 0,04 m RMS, giữ vị trí 0,22 m RMS (gió 3 m/s) / 0,19 m (8 m/s), phanh dừng sau 0,7 m, RTH hạ cách home 0,12 m. `SITL_TRACE=a SITL_TRACE2=b` in chi tiết 10 Hz; `SITL_PROF=1` in tỉ lệ thời gian các chặng vòng attitude.
+- **Lỗi SITL tìm ra và đã sửa:**
+  - *Hạ cánh tự động/failsafe lâu mới DISARM (8 s)*: khi chân đã chạm đất, I của vòng rate/vòng góc + giữ vị trí vẫn tích lũy -> motor lệch nhau, máy giật trên đất, không "đứng yên" đủ 1 s. Nay: đang hạ tự động mà vận tốc đứng ≈ 0 và ga ở đáy 0,15 s là xóa I; điều kiện đứng yên dùng gyro lọc 3 Hz. DISARM sau ~1,7 s.
+  - *Bộ phát hiện "kẹt trên đất" báo nhầm giữa trời* (nguy hiểm: bỏ AltHold, về ga idle, rơi 1,7 m/s): so ga tức thời với đáy tức thời nên nhiễu ga khi gió giật thành "ga tăng mà không tăng tốc". Nay so ga lọc 3 Hz, và bộ giữ độ cao phải đang đòi đi lên. Kịch bản `stuck_ground` (accel lệch -0,25 g khi nằm đất) xác nhận vẫn nhận ra trường hợp thật.
+  - *GPS nhảy 30 m trong 4 s làm máy trôi 17 m*: mẫu GPS bị loại vẫn không cập nhật gì nên sau 1,5 s ước lượng mất hiệu lực -> bỏ giữ vị trí. Nay khi vị trí nhảy nhưng vận tốc Doppler còn khớp thì vẫn dùng vận tốc; khi phải đặt lại vị trí theo GPS, điểm giữ vị trí dời cùng độ dời (máy không lao theo). Lệch còn 0,36 m.
+  - *Đích AltHold chìm dưới mặt đất* (tới −3 m) khi còn kéo cần xuống sau chạm đất -> đẩy ga cất lại phải chờ vài giây. Nay kẹp đích ≥ độ cao − 0,3 m khi đã chạm đất.
+- **Vòng attitude:** theo dõi pin (hồi quy dùng `double` + `exp`, phần mềm trên ESP32-S3) chạy 10 Hz thay vì 500 Hz; cos/sin độ từ thiên chỉ tính lại khi `MAG_DECL` đổi (trước: 2–3 cặp `cosf/sinf` mỗi vòng).
+- **Blackbox ra khỏi vòng rate:** vòng rate chỉ chép khung (288 byte) vào hàng đợi 24 khung; task `bbenc` (core 1, ưu tiên 2) nén + ghi PSRAM trong thời gian rảnh. Mở/đóng phiên (hàm trên flash) cũng chuyển sang task này. Hàng đợi đầy thì bỏ khung (hiện số khung bỏ ở trang Blackbox), không chặn vòng bay.
+- **Web:** *So sánh 2 lần bay* (Blackbox → "Ghim làm mốc so sánh", mở phiên / log khác: bảng chỉ số trước–sau tô xanh/đỏ, tham số khác nhau, đáp ứng bước của mốc vẽ nét đứt; mốc lưu trong trình duyệt). *Bản đồ nền* ở trang Nhiệm vụ (bản đồ OSM hoặc ảnh vệ tinh Esri; ô đã xem + nút "Lưu vùng" được lưu trong trình duyệt để ra sân không có mạng vẫn xem được — mở trang bằng cùng địa chỉ, vd http://192.168.4.1). *Ghi CSV* ở trang Đồ thị: ghi mọi số liệu telemetry ~20 Hz rồi tải file CSV.
 
 ## Quy trình trước chuyến bay đầu tiên
 
