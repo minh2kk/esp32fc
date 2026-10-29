@@ -205,6 +205,7 @@ struct Quad {
 // ============================ kịch bản ============================
 struct Rc { int roll = 1500, pitch = 1500, thr = 1000, yaw = 1500; bool arm = false, alt = false, pos = false, rth = false, aut = false, link = true; };
 static double gpsGlitchN = 0;   // m, cộng vào vị trí GPS (kịch bản GPS nhảy)
+static double angJit = 0;      // ° RMS phần 3–20 Hz của góc mục tiêu khi giữ vị trí
 static double baroErr = 0;      // m, sai số baro
 static double accErrZ = 0;      // g, lệch accel trục z (rung làm sai ước lượng độ cao, như blackbox 14/10)
 struct Scn {
@@ -243,7 +244,7 @@ int main(int argc, char** argv) {
     },
     [&](FILE* o) {
       fprintf(o, "  giữ độ cao (12–20 s): RMS %.2f m, lớn nhất %.2f m\n", holdAlt.rms(), holdAlt.mx);
-      fprintf(o, "  giữ vị trí trong gió (30–50 s): RMS %.2f m, xa nhất %.2f m\n", holdPos.rms(), holdPos.mx);
+      fprintf(o, "  giữ vị trí trong gió (30–50 s): RMS %.2f m, xa nhất %.2f m; giật góc mục tiêu (3–20 Hz) %.2f°\n", holdPos.rms(), holdPos.mx, angJit);
       fprintf(o, "  phanh sau khi thả cần: dừng sau %.1f m\n", brakeStop);
       fprintf(o, "  RTH: hạ cánh lúc %.1f s, cách home %.2f m, DISARM lúc %.1f s; va chạm %.1f m/s%s\n", landedAt, hypot(Q.p[0] - homeN, Q.p[1] - homeE), disarmAt, Q.crashV, Q.tipped ? ", LẬT" : "");
       return holdAlt.rms() < 0.25 && holdPos.rms() < 1.0 && holdPos.mx < 2.5 && brakeStop < 6 && landedAt > 0 && disarmAt > 0 &&
@@ -287,7 +288,7 @@ int main(int argc, char** argv) {
   S.push_back({"wind_strong", "POSHOLD trong gió 8 m/s (giật ±40 %) — phải giữ được trong vài mét", 60, {8, 0, 0},
     [&](double t, Rc& rc) { static int hold = 0; rc.arm = t > 4; rc.alt = t > 12; rc.thr = t < 5 ? 1000 : t < 12 ? (hold = pilotThr(3.0)) : hold; rc.pos = t > 20; },
     [&](FILE* o) {
-      fprintf(o, "  giữ vị trí (30–50 s): RMS %.2f m, xa nhất %.2f m; góc nghiêng lớn nhất %.1f°\n", holdPos.rms(), holdPos.mx, tilt.mx);
+      fprintf(o, "  giữ vị trí (30–50 s): RMS %.2f m, xa nhất %.2f m; góc nghiêng lớn nhất %.1f°; giật góc mục tiêu (3–20 Hz) %.2f°\n", holdPos.rms(), holdPos.mx, tilt.mx, angJit);
       return holdPos.mx < 4.0 && !Q.tipped;
     }});
 
@@ -401,6 +402,12 @@ int main(int argc, char** argv) {
     if (brakeArmed && t > 53 && t < 65) brakeStop = std::max(brakeStop, hypot(Q.p[0] - brakeStart[0], Q.p[1] - brakeStart[1]));
     static double trA = getenv("SITL_TRACE") ? atof(getenv("SITL_TRACE")) : -1, trB = getenv("SITL_TRACE2") ? atof(getenv("SITL_TRACE2")) : -1;
     bool tr = trA >= 0 && t >= trA && t <= trB && step % (uint64_t)(odr / 10) == 0;
+    { // độ "giật" của góc mục tiêu khi giữ vị trí: phần 3–20 Hz của angTgt (°), cửa sổ 30–50 s
+      static double l3[2] = {0, 0}, l20[2] = {0, 0}; static double js = 0; static long jn = 0;
+      if (t > 25) for (int k = 0; k < 2; k++) { double x = gFc.angTgt[k]; l3[k] += (x - l3[k]) * (1 - exp(-2 * M_PI * 3 * dt)); l20[k] += (x - l20[k]) * (1 - exp(-2 * M_PI * 20 * dt));
+        if (t > 30 && t < 50) { double e = l20[k] - l3[k]; js += e * e; jn++; } }
+      static bool jd = false; if (t >= 50 && !jd) { jd = true; angJit = jn ? sqrt(js / jn) : 0; }
+    }
     if (tr) printf("  T %6.2f cao %5.2f vz %5.2f | est alt %5.2f vz %5.2f | roll %5.1f pitch %5.1f | mot %.2f %.2f %.2f %.2f | thr %.2f air %d landed %d gnd %d %s\n", t, -Q.p[2], -Q.v[2],
                    gFc.altEst, gFc.vz, ro * RAD_TO_DEG, pi * RAD_TO_DEG, Q.mot[0], Q.mot[1], Q.mot[2], Q.mot[3], gFc.throttle, gFc.airborne, gFc.landed, Q.ground, Flight::modeName(gFc.mode)); if (tr) printf("      vzSp %.2f altTgt %.2f ctrlAlt %.2f hov %.2f\n", gFc.vzSp, gFc.altTarget, gFc.altCtrl, gFc.hoverEst);
     if (!quiet && step % (uint64_t)(odr * 5) == 0)

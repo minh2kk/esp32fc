@@ -64,7 +64,7 @@ function buildParamForms() {
   $("#tuneExtra").innerHTML = paramRows(["D_MIN_FULL", "FF_LPF_HZ", "ITERM_RELAX", "ITERM_RLX_HZ", "ITERM_RLX_THR", "ANTI_GRAV", "TPA_RATE", "TPA_BP", "TPA_MODE", "PID_I_MAX", "PID_MAX"]);
   $("#angParams").innerHTML = paramRows(["ANG_P", "ANG_I", "ANG_I_MAX", "ANG_FF", "ANG_MAX", "ANG_RATE_MAX", "HZN_TRANS"]);
   $("#ahrsParams").innerHTML = paramRows(["AHRS_KP", "AHRS_KI", "AHRS_MAG_KP"]);
-  $("#navParams").innerHTML = paramRows(["NAV_POS_P", "NAV_VEL_P", "NAV_VEL_I", "NAV_VEL_IMAX", "NAV_MAX_SPEED", "NAV_ACCEL", "NAV_MAX_BANK", "NAV_STICK_DB",
+  $("#navParams").innerHTML = paramRows(["NAV_POS_P", "NAV_VEL_P", "NAV_VEL_I", "NAV_VEL_IMAX", "NAV_MAX_SPEED", "NAV_ACCEL", "NAV_MAX_BANK", "NAV_OUT_HZ", "NAV_STICK_DB",
     "NAV_MIN_SATS", "NAV_MAX_HACC", "GPS_DELAY_MS", "NAV_EST_POS_W", "NAV_EST_VEL_W", "NAV_GLITCH_M"]);
   $("#rfParams").innerHTML = paramRows(["RF_ENABLE", "RF_MAX", "RF_HOLD_ALT", "RF_W", "RF_TILT_MAX", "FLOW_ENABLE", "FLOW_QMIN", "FLOW_MAX_ALT", "FLOW_VEL_W", "FLOW_DELAY_MS", "FLOW_MXX", "FLOW_MXY", "FLOW_MYX", "FLOW_MYY", "FLOW_CAL_UNIT", "MTF_BAUD", "MTF_HB"]);
   $("#rthParams").innerHTML = paramRows(["RTH_ALT", "RTH_CLIMB_SPD", "RTH_CLIMB_FIRST", "RTH_SPEED", "RTH_MIN_DIST", "RTH_LOIT_T", "RTH_LAND_SPD", "RTH_LAND_SLOW", "RTH_SLOW_ALT", "RTH_YAW", "RTH_ABORT_M"]);

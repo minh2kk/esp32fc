@@ -148,6 +148,7 @@ struct CtrlConfig {
   float accel = 3.0f;         // gia tốc/giảm tốc tối đa của setpoint (m/s²)
   float maxBankDeg = 25.0f;   // góc nghiêng tối đa
   float stickDb = 0.10f;      // vùng chết cần (0..1)
+  float outHz = 3.0f;         // lọc góc nghiêng ra (Hz), 0 = tắt: vận tốc ước lượng được GPS sửa theo bước 10 Hz -> góc giật
 };
 
 class Controller {
@@ -155,12 +156,13 @@ class Controller {
   bool active = false, braking = false;
   float tgt[2] = {0, 0}, velSp[2] = {0, 0}, accSp[2] = {0, 0}, iTerm[2] = {0, 0};
   float tgtVel[2] = {0, 0};     // vận tốc của mục tiêu (orbit / follow / cruise): dẫn trước, không bám trễ
+  float accF[2] = {0, 0};       // gia tốc mong muốn sau lọc (ra góc nghiêng)
 
   // Bật PosHold: giữ tại điểm dừng dự kiến để không bị giật ngược
   void engage(const CtrlConfig& c, const float pos[2], const float vel[2]) {
     active = true;
     velSp[0] = vel[0]; velSp[1] = vel[1];
-    iTerm[0] = iTerm[1] = 0; tgtVel[0] = tgtVel[1] = 0;
+    iTerm[0] = iTerm[1] = 0; tgtVel[0] = tgtVel[1] = 0; accF[0] = accF[1] = 0;
     setStopTarget(c, pos, vel);
   }
   void disengage() { active = false; }
@@ -225,6 +227,13 @@ class Controller {
     }
     float im = len2(iTerm[0], iTerm[1]);
     if (im > c.velIMax) { iTerm[0] *= c.velIMax / im; iTerm[1] *= c.velIMax / im; }
+    // Lọc PT1 đầu ra: GPS 10 Hz sửa vận tốc ước lượng theo từng bước, nhân NAV_VEL_P thành góc nghiêng giật 10 lần/giây
+    // (SITL: ~0,8° RMS ở dải 3–20 Hz -> motor rung; 3 Hz: 0,3°). Trễ ~50 ms, vòng vị trí (~0,5 Hz) gần như không ảnh hưởng.
+    if (c.outHz > 0) {
+      float k = 1.0f - expf(-6.2831853f * c.outHz * dt);
+      accF[0] += (a[0] - accF[0]) * k; accF[1] += (a[1] - accF[1]) * k;
+      a[0] = accF[0]; a[1] = accF[1];
+    }
     accSp[0] = a[0]; accSp[1] = a[1];
 
     // ---- gia tốc đất -> góc nghiêng theo hướng mũi ----

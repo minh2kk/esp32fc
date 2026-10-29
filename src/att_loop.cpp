@@ -123,7 +123,7 @@ static void loadNavConfig(Nav::CtrlConfig& c) {
   c.posP = PRM(NAV_POS_P); c.velP = PRM(NAV_VEL_P); c.velI = PRM(NAV_VEL_I); c.velIMax = PRM(NAV_VEL_IMAX);
   c.maxSpeed = PRM(NAV_MAX_SPEED); c.accel = PRM(NAV_ACCEL);
   c.maxBankDeg = fminf(PRM(NAV_MAX_BANK), PRM(ANG_MAX));
-  c.stickDb = PRM(NAV_STICK_DB);
+  c.stickDb = PRM(NAV_STICK_DB); c.outHz = PRM(NAV_OUT_HZ);
 }
 
 static void loadAfConfig(AutoFly::Config& c) {

@@ -180,6 +180,7 @@
   X(NAV_ACCEL,     3.0,    0.5, 6,   "Nav",     0, "Gia tốc / phanh tối đa (m/s²)") \
   X(NAV_MAX_BANK,  25,     10, 45,   "Nav",     0, "Góc nghiêng tối đa khi giữ vị trí (độ), không vượt ANG_MAX") \
   X(NAV_STICK_DB,  0.10,   0.02, 0.3,"Nav",     0, "Vùng chết cần roll/pitch khi giữ vị trí (0..1)") \
+  X(NAV_OUT_HZ,    3,      0, 20,    "Nav",     0, "Lọc góc nghiêng do giữ vị trí ra (Hz): chống giật / rung theo nhịp GPS 10 Hz; 0 = tắt") \
   X(NAV_MIN_SATS,  7,      5, 15,    "Nav",     0, "Số vệ tinh tối thiểu để giữ vị trí") \
   X(NAV_MAX_HACC,  3.0,    1, 10,    "Nav",     0, "Sai số vị trí GPS tối đa (m) để giữ vị trí") \
   X(GPS_DELAY_MS,  100,    0, 300,   "Nav",     0, "Trễ GPS (ms) để bù trong ước lượng") \

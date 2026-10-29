@@ -324,6 +324,25 @@ function modeDiag(c, hz, runs, P, find, fix, metrics) {
     if (navS >= 5) {
       const MP = metrics.pos = { s: +navS.toFixed(0), holdS: +holdS.toFixed(0) };
       const flow = rsNav.every(([x]) => (fl[x] & 32768) && (!c.gpsSats || c.gpsSats[x] < 5));
+      // 0) góc nghiêng do giữ vị trí bị giật (dải 3–20 Hz của góc mục tiêu): GPS / flow sửa vận tốc theo bước -> motor rung
+      if (c["angTgt[0]"] && holdS >= 5) {
+        const D2 = Math.max(1, Math.round(hz / 100)), f2 = hz / D2; let jit = 0;
+        for (const ax of [c["angTgt[0]"], c["angTgt[1]"]]) {          // trục giật nhiều nhất
+          let js = 0, jn = 0;
+          for (const [x, y] of rsHold) {
+            const d = dec(ax, x, y, D2), a = lp1(d, 20, f2), b = lp1(d, 3, f2);
+            for (let i = Math.round(f2); i < d.length; i++) { const e = a[i] - b[i]; js += e * e; jn++; }
+          }
+          if (jn) jit = Math.max(jit, Math.sqrt(js / jn));
+        }
+        MP.angJitDeg = +jit.toFixed(2);
+        if (jit > 0.5) {
+          const oh = P_("NAV_OUT_HZ", 0);
+          find(1, "pos", `Giữ vị trí làm góc nghiêng giật (${jit.toFixed(1)}° ở 3–20 Hz)`, `Góc mục tiêu thay đổi giật theo nhịp GPS / flow: nhìn thấy máy rung, lắc lẹt xẹt khi bật giữ vị trí dù tự cân bằng tốt. ${oh > 0 ? "Hạ NAV_OUT_HZ" : "Bật lọc NAV_OUT_HZ"} để làm mượt; nếu vẫn còn, giảm NAV_VEL_P ~20 %.`);
+          if (P.NAV_OUT_HZ != null) fix("NAV_OUT_HZ", oh > 2.5 ? 2 : oh > 0 ? Math.max(1.5, +(oh * 0.75).toFixed(1)) : 3, `góc giữ vị trí giật ${jit.toFixed(1)}°`);
+          else fix("NAV_VEL_P", +(P_("NAV_VEL_P", 3) * 0.8).toFixed(1), `góc giữ vị trí giật ${jit.toFixed(1)}°`);
+        }
+      }
       // 1) sai số giữ vị trí + 2) bay xoáy vòng (la bàn lệch) + 3) dao động
       let s = 0, k = 0, mN = 0, mE = 0, eMax = 0, turns = 0;
       const eN = [], eE = [];

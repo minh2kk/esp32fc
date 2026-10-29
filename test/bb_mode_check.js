@@ -4,7 +4,7 @@ const { analyze } = require("../web/bb_analyze.js");
 const hz = 1600, T = 60, n = hz * T;
 let seed = 3; const rnd = () => { seed = (seed * 1103515245 + 12345) >>> 0; return (seed >>> 8) / 16777216 - 0.5; };
 const P = { ANG_P: 6, ANG_I_MAX: 20, ANG_FF: 1, ANG_RATE_MAX: 300, ALT_P: 1.2, VEL_P: 0.12, VEL_I: 0.06, ALT_EST_W: 0.5, ALT_DESC_MAX: 1.2,
-            NAV_POS_P: 1, NAV_VEL_P: 3, NAV_VEL_I: 1, NAV_MAX_BANK: 25, ANG_MAX: 35, NAV_MAX_HACC: 3, MOT_IDLE: 0.05, MOT_MAX: 1, RATE_RLL_P: 42 };
+            NAV_POS_P: 1, NAV_VEL_P: 3, NAV_OUT_HZ: 3, NAV_VEL_I: 1, NAV_MAX_BANK: 25, ANG_MAX: 35, NAV_MAX_HACC: 3, MOT_IDLE: 0.05, MOT_MAX: 1, RATE_RLL_P: 42 };
 function base(mode, flagsExtra = 0) {
   const c = {}, F = (k) => (c[k] = new Float32Array(n));
   ["throttle", "vbat", "loopUs", "roll", "pitch", "yaw", "alt", "altCtrl", "altTarget", "vz", "vzSp", "baroAlt", "posN", "posE", "velN", "velE",
@@ -36,6 +36,7 @@ const cases = [
   ["Giữ vị trí bị gió đẩy lệch 1,5 m", /gió đẩy lệch/, "NAV_VEL_I", () => { const c = base(4, 32 | 64); for (let i = 0; i < n; i++) { c.navF[i] = 32; c.posN[i] = 1.5 + 0.1 * rnd(); c.posE[i] = 0.1 * rnd(); } return c; }],
   ["Giữ vị trí dao động 0,6 Hz", /Giữ vị trí dao động 0\.(59|6)/, "NAV_VEL_P", () => { const c = base(4, 32 | 64); for (let i = 0; i < n; i++) { c.navF[i] = 32; c.posN[i] = 1.2 * Math.sin(2 * Math.PI * 0.6 * i / hz); } return c; }],
   ["Giữ vị trí tốt", /Giữ vị trí tốt/, null, () => { const c = base(4, 32 | 64); let a = 0, b = 0; for (let i = 0; i < n; i++) { c.navF[i] = 32; a += 0.002 * rnd() - a * 0.0005; b += 0.002 * rnd() - b * 0.0005; c.posN[i] = a; c.posE[i] = b; } return c; }],
+  ["Giữ vị trí làm góc giật 8 Hz", /góc nghiêng giật/, "NAV_OUT_HZ", () => { const c = base(4, 32 | 64); for (let i = 0; i < n; i++) { c.navF[i] = 32; c["angTgt[0]"][i] = 1.2 * Math.sin(2 * Math.PI * 8 * i / hz) + 0.2 * rnd(); c["angTgt[1]"][i] = 0.3 * rnd(); } return c; }],
   ["GPS yếu (6 vệ tinh)", /GPS yếu/, null, () => { const c = base(4, 32 | 64); for (let i = 0; i < n; i++) { c.navF[i] = 32; c.gpsSats[i] = 6; c.gpsHacc[i] = 3.5; } return c; }],
   ["Chạm góc nghiêng tối đa khi điều hướng", /góc nghiêng tối đa/, "NAV_MAX_BANK", () => { const c = base(4, 32 | 64); for (let i = 0; i < n; i++) { c.navF[i] = 32; c["angTgt[1]"][i] = (i / hz) % 4 < 1 ? -24.5 : -5; c.pitch[i] = c["angTgt[1]"][i]; } return c; }],
 ];

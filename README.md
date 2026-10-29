@@ -193,6 +193,7 @@ Hai core trao đổi qua 2 cấu trúc dữ liệu bảo vệ bằng spinlock (s
 **Cách hoạt động**
 - Ước lượng vị trí/vận tốc ngang 500 Hz: accel quy về hệ bắc thật/đông (dùng AHRS + la bàn + `MAG_DECL`) kết hợp UBX NAV-PVT 10 Hz (vị trí + vận tốc Doppler), bù trễ GPS `GPS_DELAY_MS` bằng bộ đệm lịch sử, tự học bias accel, loại mẫu nhảy > `NAV_GLITCH_M`. GPS được cấu hình chế độ động *airborne <4g*.
 - Điều khiển: vị trí → vận tốc (`NAV_POS_P`, giới hạn để dừng kịp: v ≤ √(2·a·d)) → gia tốc (`NAV_VEL_P/I`, I bù gió tới `NAV_VEL_IMAX`) → góc nghiêng (≤ `NAV_MAX_BANK`, không vượt `ANG_MAX`) đưa vào vòng ANGLE. Setpoint vận tốc giới hạn gia tốc `NAV_ACCEL` nên vào/ra mượt.
+- Góc nghiêng ra được lọc `NAV_OUT_HZ` (3 Hz): GPS 10 Hz sửa vận tốc ước lượng theo từng bước, không lọc thì góc nghiêng giật theo nhịp đó -> nhìn thấy máy rung / lắc lẹt xẹt khi bật giữ vị trí (SITL: 0,8° -> 0,3° ở dải 3–20 Hz, giữ vị trí còn chặt hơn chút). Bộ phân tích blackbox báo "Giữ vị trí làm góc nghiêng giật" và đề xuất hạ `NAV_OUT_HZ`.
 - Gạt cần roll/pitch = bay theo hướng mũi với tốc độ tới `NAV_MAX_SPEED`; thả cần = phanh tới điểm dừng dự kiến rồi giữ ở đó. Yaw tự do. Ga = lên/xuống như AltHold.
 - Mất GPS/la bàn/ước lượng khi đang giữ → tự chuyển ANGLE + ALTHOLD, báo đỏ; phi công bay tay.
 - Failsafe khi có điều kiện giữ vị trí: vừa giữ vị trí vừa hạ `FS_DESCENT` m/s.
