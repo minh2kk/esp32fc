@@ -160,7 +160,7 @@ function updateDom() {
     $("#rfSteps").textContent = `${steps} · ${spikes}`;
     pill($("#flPill"), f[6] ? "ok" : calOk ? "warn" : "", f[6] ? "Đang dùng" : calOk ? "Chờ điều kiện" : "Chưa hiệu chuẩn");
     $("#flRaw").textContent = link ? `${fx(f[0], 3)} / ${fx(f[1], 3)}` : "—";
-    $("#flQ").textContent = link ? `${f[3]} · ${f[2] ? "hợp lệ" : "không hợp lệ"}` : "—";
+    $("#flQ").textContent = link ? `${f[3]} · ${f[2] ? "hợp lệ" : "không hợp lệ"} (cờ cảm biến ${f[13] ?? "?"}${pval("FLOW_IGN_ST") > 0.5 ? ", đang bỏ qua cờ" : ""})` : "—";
     $("#flCalSt").textContent = calOk ? `OK · trễ ${fx(pval("FLOW_DELAY_MS"), 0)} ms` : f[5] && f[4] && f[4] !== f[5] ? "Đơn vị flow đổi (đổi giao thức?) — hiệu chuẩn lại" : "Chưa hiệu chuẩn";
     $("#flVel").textContent = f[6] ? `${fx(f[7], 2)} / ${fx(f[8], 2)} m/s` : "—"; $("#flRej").textContent = f[9] ?? "—";
     const cal = f[10], n = f[11], rate = f[12];
@@ -174,6 +174,7 @@ function updateDom() {
     else if (!link) { cls = "crit"; v = "Mất tín hiệu MTF-01P (trước đó có). Kiểm tra dây / nguồn."; }
     else if (crc > 0 && fps > 0 && crc > S.rfCrc0 + 20) { v = "Nhiều lỗi CRC: dây dài / nhiễu nguồn. Đi dây ngắn, xoắn TX-GND, tránh dây motor."; }
     else if (!dOk) { v = "Khoảng cách không hợp lệ: quá gần (< 2 cm), quá xa, hoặc mặt hấp thụ ánh sáng (đen, kính, nước). Nâng máy lên 0,3–2 m để thử."; }
+    else if (!f[2] && f[3] >= (pval("FLOW_QMIN") ?? 20)) { v = `Cảm biến báo chất lượng flow ${f[3]} nhưng cờ trạng thái = ${f[13] ?? "?"} (không hợp lệ). Cầm máy cao 0,3–1 m, lắc nhẹ: nếu "Flow thô X / Y" thay đổi theo chuyển động thì dữ liệu tốt, chỉ cờ là sai — đặt FLOW_IGN_ST = 1 (ô tham số bên dưới) để firmware chỉ xét chất lượng.`; }
     else if (!f[2]) { v = "Flow không hợp lệ: cần > 60 lux, sàn có hoa văn, cách sàn > 8 cm. Che ống kính rồi mở lại để thử."; }
     else if (!calOk) { v = `Laser hoạt động tốt (${RF_PROTO[proto]}, ${fx(dHz, 0)} Hz). Flow có dữ liệu nhưng CHƯA HIỆU CHUẨN — làm bước hiệu chuẩn bên dưới để giữ vị trí bằng flow.`; }
     else { cls = "ok"; v = `MTF-01P hoạt động tốt: ${RF_PROTO[proto]} ${baud} baud, laser ${fx(dHz, 0)} Hz, flow ${fx(fHz, 0)} Hz, đã hiệu chuẩn.`; }

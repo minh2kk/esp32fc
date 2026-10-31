@@ -197,6 +197,7 @@
   X(RF_TILT_MAX,   35,     10, 60,   "Range",   0, "Bỏ mẫu ToF khi nghiêng hơn (độ)") \
   X(FLOW_ENABLE,   1,      0, 1,     "Range",   0, "Dùng optical flow cho vận tốc ngang (giữ vị trí không cần GPS, trong nhà)") \
   X(FLOW_QMIN,     20,     0, 255,   "Range",   0, "Chất lượng flow tối thiểu (0..255)") \
+  X(FLOW_IGN_ST,   0,      0, 1,     "Range",   0, "Bỏ qua cờ trạng thái flow của cảm biến, chỉ xét chất lượng >= FLOW_QMIN (khi cảm biến luôn báo trạng thái 0 dù flow tốt)") \
   X(FLOW_MAX_ALT,  4,      0.5, 10,  "Range",   0, "Dùng flow khi thấp hơn (m, theo ToF)") \
   X(FLOW_VEL_W,    4,      0.5, 15,  "Range",   0, "Độ tin vận tốc flow trong ước lượng vị trí (1/s)") \
   X(FLOW_MXX,      0,      -500, 500,"Range",   0, "Hiệu chuẩn flow: roll <- X (tự tính khi hiệu chuẩn)") \

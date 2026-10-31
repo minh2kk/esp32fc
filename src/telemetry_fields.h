@@ -275,6 +275,7 @@
   X("fl.10", i, 0, gFc.flowCal) \
   X("fl.11", u, 0, gFc.flowCalN) \
   X("fl.12", f, 2, gFc.flowCalRate) \
+  X("fl.13", u, 0, rf.flowStatus) \
   X("actl", f, 2, gFc.altCtrl) \
   X("lt.0", f, 1, gFc.loopStage[0]) \
   X("lt.1", f, 1, gFc.loopStage[1]) \

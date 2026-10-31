@@ -42,6 +42,7 @@ void poll() {
     uint32_t f0 = parser.frames;
     if (parser.feed(c)) {
       uint32_t us = micros();
+      bool fOk = parser.flow.ok || (PRM(FLOW_IGN_ST) > 0.5f && parser.flow.quality >= (uint8_t)PRM(FLOW_QMIN));
       portENTER_CRITICAL(&gRfMux);
       if (parser.dist.fresh) {
         parser.dist.fresh = false; newDist = true;
@@ -50,7 +51,7 @@ void poll() {
       }
       if (parser.flow.fresh) {
         parser.flow.fresh = false; newFlow = true;
-        gRf.flowSeq++; gRf.flowUs = us; gRf.flowX = parser.flow.x; gRf.flowY = parser.flow.y; gRf.flowOk = parser.flow.ok;
+        gRf.flowSeq++; gRf.flowUs = us; gRf.flowX = parser.flow.x; gRf.flowY = parser.flow.y; gRf.flowOk = fOk;
         gRf.flowQ = parser.flow.quality; gRf.flowStatus = parser.flow.status; gRf.flowUnit = parser.flow.unit;
       }
       portEXIT_CRITICAL(&gRfMux);
