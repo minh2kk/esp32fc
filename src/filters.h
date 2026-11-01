@@ -55,9 +55,9 @@ struct Biquad {
   // Notch theo Q (dùng cho notch động). Chỉ đổi hệ số, giữ trạng thái -> không giật khi tần số trượt.
   FC_INLINE void setNotchQ(float fc, float q, float fs) {
     if (fc <= 0 || q <= 0 || fc >= fs * 0.45f) { active = false; return; }
-    float w = 2 * M_PI_F * fc / fs, s, c; FM::sincos01(w, s, c); float al = s / (2 * q), a0 = 1 + al;
-    b0 = 1 / a0; b1 = -2 * c / a0; b2 = b0;
-    a1 = b1; a2 = (1 - al) / a0;
+    float w = 2 * M_PI_F * fc / fs, s, c; FM::sincos01(w, s, c); float al = s * (0.5f / q), ia0 = 1.0f / (1 + al);
+    b0 = ia0; b1 = -2 * c * ia0; b2 = b0;
+    a1 = b1; a2 = (1 - al) * ia0;
     if (!active) { z1 = z2 = 0; }
     active = true;
   }

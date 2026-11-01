@@ -152,6 +152,9 @@ struct FcData {
   float thrStick = 0;           // cần ga 0..1 (cho blackbox)
   uint8_t crashWhy = 0; uint32_t crashCount = 0;   // va chạm gần nhất: 1 va mạnh, 2 lật ngửa, 3 mất bám lệnh
   float battRemainS = -1;       // ước lượng thời gian bay còn lại tới BATT_CRIT (s), -1 = chưa biết
+  float gyroLpfHz = 0, dtermLpfHz = 0;   // tần số cắt lọc gyro / D-term đang dùng (động theo ga nếu bật)
+  float rcHz = 0;               // số gói RC / giây đo được (làm mượt RC tự động)
+  float rcSmoothHz = 0;         // tần số làm mượt setpoint đang dùng
   float thrNotchHz = 0;         // tần số notch theo ga đang đặt (Hz), 0 = chưa học
   float windN = 0, windE = 0; bool windOk = false;   // gió ước lượng (m/s, hướng gió thổi TỚI)
   float magMotPct = 0;          // compassmot: nhiễu motor ở ga lớn nhất đã thử (% từ trường)

@@ -114,6 +114,7 @@ $$(".sub[data-pfx]").forEach(bar => {
     bar.closest(".page").querySelectorAll(":scope > .spane").forEach(s => s.classList.toggle("act", s.id === pfx + b.dataset.sp));
     S.sub[page] = b.dataset.sp; S.dirty = true; drawAccIcons.done = false;
     if (page === "setup" && b.dataset.sp !== "motor") stopMotorTest();
+    if (page === "setup" && b.dataset.sp === "led") ledOpen();
     updateDom();
   });
 });
@@ -184,7 +185,7 @@ function connect(host) {
   ws.onopen = () => {
     clearTimeout(openTimer);
     NET.lastRx = performance.now(); NET.backoff = 500;
-    setConn("on"); S.fftOn = undefined; S.cpuOn = undefined; S.cpu = null;
+    setConn("on"); S.fftOn = undefined; S.cpuOn = undefined; S.cpu = null; if (typeof LED !== "undefined") LED.loaded = false;
     logMsg(`Kết nối WebSocket ${host}${NET.retries ? ` (lần nối lại #${NET.retries})` : ""}`);
     if (document.hidden) send({ cmd: "pause", on: true });
   };
@@ -262,6 +263,7 @@ function onMsg(m) {
     case "atune": S.at = m; renderAtune(); break;
     case "fft": S.fft = m; S.fftT = performance.now(); break;
     case "cpu": S.cpu = m; S.cpuDirty = true; break;
+    case "led": ledRecv(m.c); break;
     case "mis": MIS.wp = m.wp.map(w => ({ lat: +w[0], lon: +w[1], alt: +w[2], hold: +w[3], land: +w[4] })); MIS.dirty = false; MIS.fcVer = m.ver; MIS.fit = true;
       $("#wpStat").textContent = `Đã tải từ FC: ${MIS.wp.length} điểm`; renderWpTbl(); break;
   }

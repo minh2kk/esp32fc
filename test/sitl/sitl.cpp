@@ -208,6 +208,9 @@ static double gpsGlitchN = 0;   // m, cộng vào vị trí GPS (kịch bản GP
 static double angJit = 0;      // ° RMS phần 3–20 Hz của góc mục tiêu khi giữ vị trí
 static double baroErr = 0;      // m, sai số baro
 static double accErrZ = 0;      // g, lệch accel trục z (rung làm sai ước lượng độ cao, như blackbox 14/10)
+// laser (MT-01P): 50 Hz, trễ 20 ms, nhiễu 1 cm, lắp cao 5 cm; mất mẫu khi nghiêng hơn rfDropDeg (sàn tối / bóng: tia xiên không về)
+static bool rfSim = false; static double rfDropDeg = 90, rfStick = 1.3;   // rfStick: thời gian giữ mỗi cú đánh lái (s)
+static double baroDynK = 0;     // m/(m/s)²: baro báo thấp đi khi bay ngang (áp động / luồng gió quanh vỏ)
 struct Scn {
   const char* name; const char* desc; double T;
   double wind[3];
@@ -232,7 +235,7 @@ struct Stat { double s2 = 0, mx = 0; int n = 0; void add(double e) { s2 += e * e
 int main(int argc, char** argv) {
   std::vector<Scn> S;
   auto altOf = [] { return -Q.p[2]; };
-  static Stat holdAlt, holdPos, tilt; static double maxAlt = 0, landedAt = -1, disarmAt = -1, armAt = -1, takeoffAt = -1, firstTouch = -1;
+  static Stat holdAlt, holdPos, tilt; static double rfRef = 0; static double maxAlt = 0, landedAt = -1, disarmAt = -1, armAt = -1, takeoffAt = -1, firstTouch = -1;
   static double brakeStop = 0; static double brakeStart[2] = {0, 0}; static bool brakeArmed = false;
   // 1) cất cánh tay + AltHold + POSHOLD có gió + gạt cần rồi thả (phanh) + RTH + tự hạ + DISARM
   S.push_back({"poshold_rth", "ARM -> leo bằng AltHold tới ~3 m -> POSHOLD trong gió 3 m/s (giật) -> bay tới 3 s rồi thả cần -> RTH về home, hạ, tự DISARM", 140, {3, 1, 0},
@@ -303,6 +306,26 @@ int main(int argc, char** argv) {
       return det && holdAlt.mx < 0.6 && !Q.tipped;
     }});
 
+  // 8) laser sát đất: AltHold 1 m bằng laser, đánh lái tới/lui/trái/phải liên tục. Sàn tối: nghiêng > 12° là mất laser,
+  //    baro bị luồng gió làm báo thấp khi bay ngang. Độ cao thật không được nâng dần (bug: mỗi lần mất laser, phần
+  //    baro đẩy lên được giữ lại khi laser có lại).
+  S.push_back({"rf_maneuver", "AltHold 1 m bằng laser, đánh lái liên tục 30 s; sàn tối: nghiêng > 12° mất laser, baro sai khi bay ngang -> độ cao không được trôi", 56, {0, 0, 0},
+    [&](double t, Rc& rc) {
+      static int hold = 0; rc.arm = t > 4; rc.alt = t > 12; rc.thr = t < 5 ? 1000 : t < 12 ? (hold = pilotThr(1.0)) : hold;
+      if (t > 16 && t < 46) { double c = fmod(t - 16, 5.0); int k = (int)((t - 16) / 5.0);
+        int s = c < rfStick ? 1800 : c < 2 * rfStick ? 1200 : 1500; if (k % 2) rc.roll = s; else rc.pitch = s; }
+    },
+    [&](FILE* o) {
+      fprintf(o, "  độ cao lúc 15 s %.2f m -> lúc 54 s %.2f m (trôi %+.2f m); lệch lớn nhất khi đánh lái %.2f m; nghiêng lớn nhất %.1f°%s\n",
+              rfRef, altOf(), altOf() - rfRef, holdAlt.mx, tilt.mx, Q.tipped ? ", LẬT" : "");
+      return fabs(altOf() - rfRef) < 0.15 && holdAlt.mx < 0.45 && !Q.tipped && Q.ground == false;
+    }});
+
+  // 9) như 8 nhưng giữ cần 2,2 s (mất laser lâu hơn 1,5 s -> chuyển baro rồi về lại laser): mục tiêu phải trả về đúng
+  //    độ cao so với đất trước lúc mất
+  S.push_back({"rf_long_gap", "Như rf_maneuver nhưng mỗi cú đánh lái 2,2 s: mất laser > 1,5 s -> baro -> laser có lại: độ cao không được trôi", 56, {0, 0, 0},
+    S.back().script, S.back().check});
+
   if (argc < 2) { printf("Kịch bản:\n"); for (auto& s : S) printf("  %-16s %s\n", s.name, s.desc); return 0; }
   Scn* sc = nullptr; for (auto& s : S) if (!strcmp(s.name, argv[1])) sc = &s;
   if (!sc) { printf("không có kịch bản %s\n", argv[1]); return 2; }
@@ -317,6 +340,15 @@ int main(int argc, char** argv) {
   for (int i = 0; i < 6; i++) { P[PRM_MR1_CH + i * 4] = MR[i][1]; P[PRM_MR1_LO + i * 4] = MR[i][2]; P[PRM_MR1_HI + i * 4] = MR[i][3]; }
   P[PRM_MAG_DECL] = 0;
   if (!strcmp(sc->name, "stuck_ground")) P[PRM_LAND_DISARM] = 0;
+  // SITL_P="TÊN=giá trị,TÊN=giá trị": đổi tham số để so sánh (vd SITL_P="GYRO_LPF_DYN=250,DTERM_LPF_DYN=140")
+  if (const char* sp = getenv("SITL_P")) {
+    std::string all(sp); size_t i = 0;
+    while (i < all.size()) { size_t j = all.find(',', i); if (j == std::string::npos) j = all.size();
+      std::string kv = all.substr(i, j - i); size_t e = kv.find('=');
+      if (e != std::string::npos) { int k = paramFind(kv.substr(0, e).c_str()); if (k >= 0) P[k] = atof(kv.c_str() + e + 1); else printf("SITL_P: không có tham số %s\n", kv.substr(0, e).c_str()); }
+      i = j + 1; }
+  }
+  if (!strncmp(sc->name, "rf_", 3)) { rfSim = true; rfDropDeg = 12; baroDynK = 0.06; if (!strcmp(sc->name, "rf_long_gap")) { rfStick = 2.2; } if (getenv("SITL_RFDROP")) rfDropDeg = atof(getenv("SITL_RFDROP")); }
   gBaro.ok = true; gMag.ok = true; gGps.ok = true;
   gBatt.voltage = 12.4f; gBatt.cells = 3; gBatt.cellV = 4.13f; gBatt.pct = 90;
   Flight::beginMotors();
@@ -325,7 +357,7 @@ int main(int argc, char** argv) {
 
   const double odr = 3200, dt = 1.0 / odr;
   const double lat0 = 52.52, lon0 = 13.405;
-  uint64_t step = 0; double tBaro = 0, tMag = 0, tGps = 0; uint32_t gseq = 0;
+  uint64_t step = 0; double tBaro = 0, tMag = 0, tGps = 0, tRf = 0; uint32_t gseq = 0;
   bool wasArmed = false, wasAir = false;
   double wsGust = 0;
   for (;;) {
@@ -357,9 +389,20 @@ int main(int argc, char** argv) {
     // ---- cảm biến chậm (vai trò task hệ thống) ----
     if (t >= tBaro) {
       tBaro += 0.02;
-      double h = -Q.p[2] + 0.04 * nrm() + baroErr;
+      double h = -Q.p[2] + 0.04 * nrm() + baroErr - baroDynK * (pow(Q.v[0] - wv[0], 2) + pow(Q.v[1] - wv[1], 2));
       double pr = 101325.0 * pow(1 - 2.25577e-5 * (h + 40), 5.25588);
       Flight::processBaro((float)pr, 25.0f);
+    }
+    if (rfSim && t >= tRf) {
+      tRf += 0.02;
+      static std::vector<std::array<double, 3>> RH; double ro0, pi0, ya0; Q.euler(ro0, pi0, ya0);
+      RH.push_back({t, -Q.p[2] + 0.05, cos(ro0) * cos(pi0)});
+      size_t j = 0; while (j + 1 < RH.size() && RH[j + 1][0] <= t - 0.02) j++;
+      double h = RH[j][1], cz = RH[j][2];
+      bool ok = cz > cos(rfDropDeg * M_PI / 180) && cz > 0.2;
+      gRf.distSeq++; gRf.distUs = (uint32_t)simUs; gRf.distM = (float)(h / std::max(cz, 0.2) + 0.01 * nrm()); gRf.distOk = ok;
+      gRf.link = gRf.present = true;
+      if (RH.size() > 40) RH.erase(RH.begin(), RH.begin() + 20);
     }
     if (t >= tMag) {
       tMag += 0.01;
@@ -395,6 +438,7 @@ int main(int argc, char** argv) {
     wasAir = air;
     maxAlt = std::max(maxAlt, altOf());
     if (!strcmp(sc->name, "angle_steps")) { if (t > 14 && t < 30) holdAlt.mx = holdAlt.n++ ? std::min(holdAlt.mx, altOf()) : altOf(); }
+    else if (!strncmp(sc->name, "rf_", 3)) { if (fabs(t - 15) < dt / 2) rfRef = altOf(); if (t > 15 && t < 54) holdAlt.mx = std::max(holdAlt.mx, fabs(altOf() - rfRef)); }
     else if (!strcmp(sc->name, "stuck_ground")) { if (t > 34) holdAlt.mx = std::max(holdAlt.mx, altOf()); }
     else if (t > 12 && t < 20) { static double ref = -1; if (ref < 0) ref = altOf(); holdAlt.add(altOf() - ref); }
     if (t > 30 && t < 50) { static double rn = 1e9, re; if (rn > 1e8) { rn = Q.p[0]; re = Q.p[1]; } holdPos.add(hypot(Q.p[0] - rn, Q.p[1] - re)); }
@@ -421,6 +465,7 @@ int main(int argc, char** argv) {
     printf("Tỉ lệ thời gian vòng attitude:"); for (int k = 0; k < CpuProf::AT_N; k++) printf("  %s %.1f%%", N[k], CpuProf::atTot[k] / tot * 100); printf("\n");
   }
   printf("=== %s: %s\n", sc->name, sc->desc);
+  if (getenv("SITL_P")) printf("  (SITL_P=%s; lúc kết thúc lọc gyro %.0f Hz, D-term %.0f Hz)\n", getenv("SITL_P"), gFc.gyroLpfHz, gFc.dtermLpfHz);
   bool ok = sc->check(stdout);
   printf("%s\n", ok ? "ĐẠT" : "KHÔNG ĐẠT");
   fflush(stdout);

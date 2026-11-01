@@ -35,6 +35,9 @@
 
 namespace Flight {
 
+// Tần số làm mượt setpoint RC: RC_SMOOTH_HZ > 0 thì dùng nguyên, = 0 thì tự động theo số gói RC/giây (att_loop đo)
+FC_INLINE float rcSmoothNow() { float p = PRM(RC_SMOOTH_HZ); return p > 0 ? p : (gFc.rcSmoothHz > 0 ? gFc.rcSmoothHz : 40.0f); }
+
 // ------------------------------------------------------------------
 //  Trao đổi giữa 2 core (bảo vệ bằng spinlock, sao chép < 1 µs)
 // ------------------------------------------------------------------

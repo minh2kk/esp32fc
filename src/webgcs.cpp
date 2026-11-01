@@ -14,6 +14,7 @@
 #include <WiFi.h>
 #include "mavlink.h"
 #include "missionstore.h"
+#include "led.h"
 #include "motors.h"
 #include <ESPmDNS.h>
 #include <ESPAsyncWebServer.h>
@@ -170,6 +171,17 @@ static void sendMission(AsyncWebSocketClient* c) {
   sendJson(c, d);
 }
 
+// Màu tự đặt của dải LED: chuỗi hex RRGGBB × 64
+static void sendLed(AsyncWebSocketClient* c) {
+  uint8_t px[Led::MAXN * 3]; Led::getPixels(px);
+  static const char* H = "0123456789abcdef";
+  char b[24 + Led::MAXN * 6];
+  int w = snprintf(b, sizeof(b), "{\"t\":\"led\",\"c\":\"");
+  for (int i = 0; i < Led::MAXN * 3; i++) { b[w++] = H[px[i] >> 4]; b[w++] = H[px[i] & 15]; }
+  b[w++] = '"'; b[w++] = '}'; b[w] = 0;
+  if (c) c->text(b, w); else ws.textAll(b, w);
+}
+
 static void handleCmd(AsyncWebSocketClient* c, const char* data, size_t len) {
   JsonDocument d;
   if (deserializeJson(d, data, len)) return;
@@ -235,6 +247,14 @@ static void handleCmd(AsyncWebSocketClient* c, const char* data, size_t len) {
   else if (!strcmp(cmd, "compassmot_start")) { bool ok = Flight::compassMotStart(err); sendAck(c, cmd, ok, err); }
   else if (!strcmp(cmd, "compassmot_cancel")) { Flight::compassMotCancel(); sendAck(c, cmd, true); }
   else if (!strcmp(cmd, "mis_get")) sendMission(c);
+  else if (!strcmp(cmd, "led_get")) sendLed(c);
+  else if (!strcmp(cmd, "led_set")) {     // áp dụng ngay; FC tự lưu flash khi DISARM
+    const char* h = d["c"] | ""; size_t n = strlen(h) / 6; if (n > Led::MAXN) n = Led::MAXN;
+    uint8_t px[Led::MAXN * 3]; Led::getPixels(px);
+    auto hx = [](char ch) -> uint8_t { return ch <= '9' ? ch - '0' : (ch | 32) - 'a' + 10; };
+    for (size_t i = 0; i < n * 3; i++) px[i] = (uint8_t)(hx(h[2 * i]) << 4 | hx(h[2 * i + 1]));
+    Led::setPixels(px, Led::MAXN);
+  }
   else if (!strcmp(cmd, "mis_set")) {
     Mis::Plan p; JsonArray a = d["wp"].as<JsonArray>();
     if (a.size() > Mis::MAXWP) { sendAck(c, cmd, false, "Tối đa 32 điểm"); return; }

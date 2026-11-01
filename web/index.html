@@ -127,6 +127,7 @@
     <button data-sp="motor">Động cơ & ESC</button>
     <button data-sp="batt">Pin & Failsafe</button>
     <button data-sp="rf">Laser & Flow</button>
+    <button data-sp="led">Đèn LED</button>
   </div>
 
   <div class="spane act" id="sp-sens">
@@ -354,6 +355,41 @@
       </div>
     </div>
     <div class="panel" style="margin-top:12px"><h3>Tham số laser & flow</h3><div id="rfParams"></div>
+      <div class="row" style="margin-top:10px"><button class="btn pri" data-act="write">Ghi</button><button class="btn" data-act="save">Lưu flash</button></div>
+    </div>
+  </div>
+
+  <div class="spane" id="sp-led">
+    <p class="lead">Dải LED WS2812B: <b>DATA → GPIO theo <span class="mono">LED_PIN</span></b> (mặc định GPIO2) qua điện trở 220–470 Ω, 5 V riêng (BEC), GND chung, tụ 470–1000 µF ở đầu dải. Phát bằng SPI3 + DMA nên không đụng tới ESC và vòng bay. Bấm pixel để chọn (giữ Shift để chọn một dải), chọn màu rồi tô; FC áp dụng ngay và tự lưu khi DISARM.</p>
+    <div class="grid g2">
+      <div class="panel"><h3>Màu từng pixel <span class="pill" id="ledPill">—</span></h3>
+        <div id="ledStrip" class="ledstrip"></div>
+        <div class="row" style="margin-top:10px">
+          <input type="color" id="ledCol" value="#00ff00" aria-label="Màu">
+          <button class="btn pri" id="ledPaint">Tô pixel đã chọn</button>
+          <button class="btn" id="ledAll">Chọn tất cả</button>
+          <button class="btn" id="ledNone">Bỏ chọn</button>
+        </div>
+        <div class="row" style="margin-top:8px">
+          <span class="small muted">Mẫu:</span>
+          <button class="btn small" data-ledp="fr">Trước xanh / sau đỏ</button>
+          <button class="btn small" data-ledp="lr">Trái đỏ / phải xanh</button>
+          <button class="btn small" data-ledp="w">Trắng</button>
+          <button class="btn small" data-ledp="rb">Cầu vồng</button>
+          <button class="btn small" data-ledp="off">Tắt hết</button>
+        </div>
+        <p class="small muted" id="ledNote" style="margin-top:8px"></p>
+      </div>
+      <div class="panel"><h3>Chế độ</h3>
+        <div class="tbl-wrap"><table><tbody>
+          <tr><td>1 · Màu tự đặt + cảnh báo</td><td class="small muted">Màu bạn tô (kèm hiệu ứng <span class="mono">LED_FX</span>). Cảnh báo chớp đè lên cả dải.</td></tr>
+          <tr><td>2 · Trạng thái bay</td><td class="small muted">Chưa ARM: xanh lá thở (sẵn sàng) / hổ phách (bị chặn). ARM: ANGLE xanh lá, HORIZON xanh ngọc, ALTHOLD xanh lam, POSHOLD tím, ACRO trắng, RTH hồng chớp, nhiệm vụ tím chạy.</td></tr>
+          <tr><td>3 · Chỉ màu tự đặt</td><td class="small muted">Không có cảnh báo.</td></tr>
+          <tr><td>Cảnh báo</td><td class="small muted">Mất sóng: đỏ chớp nhanh · pin nguy hiểm: đỏ chớp · pin yếu: cam chớp đôi · hiệu chuẩn / thử motor: xanh lam chớp · tìm máy: trắng chớp đôi.</td></tr>
+        </tbody></table></div>
+      </div>
+    </div>
+    <div class="panel" style="margin-top:12px"><h3>Tham số đèn LED</h3><div id="ledParams"></div>
       <div class="row" style="margin-top:10px"><button class="btn pri" data-act="write">Ghi</button><button class="btn" data-act="save">Lưu flash</button></div>
     </div>
   </div>
@@ -601,6 +637,7 @@
 <script src="js/core.js"></script>
 <script src="js/params.js"></script>
 <script src="js/setup.js"></script>
+<script src="js/led.js"></script>
 <script src="js/draw.js"></script>
 <script src="js/dom.js"></script>
 <script src="js/blackbox.js"></script>

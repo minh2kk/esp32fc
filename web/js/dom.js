@@ -24,6 +24,7 @@ function updateDom() {
   setH(pa, T.arm ? "<div>Đang bay — mọi kiểm tra đã qua</div>" : blk.length ? blk.map(b => `<div>${b}</div>`).join("") : "<div>Sẵn sàng ARM</div>");
   }
   if (onPg("setup", "modes")) updateModes(T);
+  if (onPg("setup", "led") && LED.n !== ledCount()) ledRender();
   if (pgData && T.nav) {
     const f = T.nav[0], gs = T.gps;
     const items = [

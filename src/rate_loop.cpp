@@ -38,9 +38,9 @@ static FC_HOT void loadRateConfig(Pid::RateConfig& c) {
   c.ax[2] = {PRM(RATE_YAW_P), PRM(RATE_YAW_I), PRM(RATE_YAW_D), 0.0f,               PRM(RATE_YAW_F)};
   c.iMax = PRM(PID_I_MAX); c.pidMax = PRM(PID_MAX);
   c.dminFull = PRM(D_MIN_FULL);
-  c.ffLpfHz = PRM(FF_LPF_HZ); c.rcSmoothHz = PRM(RC_SMOOTH_HZ);
+  c.ffLpfHz = PRM(FF_LPF_HZ); c.rcSmoothHz = rcSmoothNow();
   c.relax = PRM(ITERM_RELAX) > 0.5f; c.relaxHz = PRM(ITERM_RLX_HZ); c.relaxThr = PRM(ITERM_RLX_THR);
-  c.antiGrav = PRM(ANTI_GRAV);
+  c.antiGrav = PRM(ANTI_GRAV); c.itermRot = PRM(ITERM_ROT) > 0.5f;
   c.tpaRate = PRM(TPA_RATE); c.tpaBp = PRM(TPA_BP); c.tpaMode = (int)PRM(TPA_MODE);
   c.dType = (uint8_t)PRM(DTERM_LPF_TYPE); c.dHz = PRM(DTERM_LPF_HZ); c.d2Hz = PRM(DTERM_LPF2_HZ);
   c.fs = (float)odrHz;
@@ -66,6 +66,7 @@ FC_HOT void rateLoop(void*) {
   bool bbOn = false; uint8_t bbDiv = 1, bbCnt = 0; uint32_t lastLoopUs = 0;
   bool saturated = false; uint8_t satMask = 0;
   uint32_t cfgCounter = 0;
+  uint8_t gLpType = 1; float gLpMin = 120, gLpMax = 0, dLpMin = 75, dLpMax = 0, dLpNow = 0, thrInvRange = 0, thrIdle = 0;
   // Đo thời gian từng bước (chu kỳ CPU) + dao động cao tần do D
   uint32_t stSum[5] = {0, 0, 0, 0, 0}, stMax = 0, isrPrev = isrCount;
   float oscD[2] = {0, 0}, oscP[2] = {0, 0}; uint32_t oscN = 0, oscSat = 0, oscT = 0, oscWarnMs = 0; uint8_t oscBad[2] = {0, 0};
@@ -99,11 +100,13 @@ FC_HOT void rateLoop(void*) {
     uint32_t c0 = esp_cpu_get_cycle_count();
     if (!Icm45686::read(a16, g16, t16)) continue;
     uint32_t c1 = esp_cpu_get_cycle_count();
-    Vec3 gs{ g16[0] / Icm45686::GYRO_LSB_PER_DPS, g16[1] / Icm45686::GYRO_LSB_PER_DPS, g16[2] / Icm45686::GYRO_LSB_PER_DPS };
-    Vec3 as{ a16[0] / Icm45686::ACC_LSB_PER_G,    a16[1] / Icm45686::ACC_LSB_PER_G,    a16[2] / Icm45686::ACC_LSB_PER_G };
+    // nhân nghịch đảo hằng số: phép chia float trên ESP32-S3 là lời gọi __divsf3 (phần mềm, hàng chục chu kỳ)
+    constexpr float GK = 1.0f / Icm45686::GYRO_LSB_PER_DPS, AK = 1.0f / Icm45686::ACC_LSB_PER_G;
+    Vec3 gs{ g16[0] * GK, g16[1] * GK, g16[2] * GK };
+    Vec3 as{ a16[0] * AK, a16[1] * AK, a16[2] * AK };
     int rot = (int)PRM(IMU_ALIGN); bool flip = PRM(IMU_FLIP) > 0.5f;
     Vec3 gRaw = align(gs, rot, flip), aRaw = align(as, rot, flip);
-    gImu.tempC = t16 / 128.0f + 25.0f;
+    gImu.tempC = t16 * (1.0f / 128.0f) + 25.0f;
     gImu.samples++;
     gImu.accRaw = aRaw;
 
@@ -115,7 +118,10 @@ FC_HOT void rateLoop(void*) {
     // ---- Cấu hình bộ lọc / PID (mỗi ~80 ms) ----
     if ((cfgCounter++ & 255) == 0) {
       loadRateConfig(cfg);
-      for (auto& f : gyroLp) f.config((uint8_t)PRM(GYRO_LPF_TYPE), PRM(GYRO_LPF_HZ), (float)odrHz);
+      gLpType = (uint8_t)PRM(GYRO_LPF_TYPE); gLpMin = PRM(GYRO_LPF_HZ); dLpMin = cfg.dHz;
+      gLpMax = PRM(GYRO_LPF_DYN); dLpMax = PRM(DTERM_LPF_DYN);
+      { float rg = PRM(MOT_MAX) - PRM(MOT_IDLE); thrInvRange = rg > 0.05f ? 1.0f / rg : 0.0f; thrIdle = PRM(MOT_IDLE); }
+      cfg.dHz = dLpNow > 0 ? dLpNow : dLpMin;      // giữ tần số D động đang dùng (không giật mỗi lần nạp cấu hình)
       if (PRM(GYRO_NOTCH_HZ) != notchHz || PRM(GYRO_NOTCH_CUT) != notchCut) {
         notchHz = PRM(GYRO_NOTCH_HZ); notchCut = PRM(GYRO_NOTCH_CUT);
         for (auto& n : gyroNotch) n.setNotch(notchHz, notchCut, (float)odrHz);
@@ -132,6 +138,17 @@ FC_HOT void rateLoop(void*) {
       if (dc.q != dynQ) for (auto& v : dynSeen) v--;
       dynCount = dc.count; dynQ = dc.q;
       dynCfg = dc;
+    }
+
+    // ---- Lọc gyro / D-term động theo ga (mỗi 8 vòng, làm tròn 1 Hz: hệ số PT1 chỉ tính lại khi tần số đổi) ----
+    // Ga thấp: rung motor ở tần số thấp -> cắt thấp; ga cao: rung chạy lên cao -> nới tần số cắt, bớt trễ.
+    if ((cfgCounter & 7) == 1) {
+      float t = FM::clamp((motAvg - thrIdle) * thrInvRange, 0.0f, 1.0f), k = t + 0.5f * t * (1.0f - t);   // đường cong như BF (expo 5)
+      float gHz = gLpMax > gLpMin ? (float)FM::roundi(gLpMin + (gLpMax - gLpMin) * k) : gLpMin;
+      for (auto& f : gyroLp) f.config(gLpType, gHz, (float)odrHz);
+      dLpNow = dLpMax > dLpMin ? (float)FM::roundi(dLpMin + (dLpMax - dLpMin) * k) : dLpMin;
+      cfg.dHz = dLpNow;
+      gFc.gyroLpfHz = gHz; gFc.dtermLpfHz = dLpNow;
     }
 
     // ---- Notch động: hệ số mới khi bộ phân tích có kết quả ----

@@ -15,6 +15,7 @@
 #include "blackbox.h"
 #include "mtf.h"
 #include "beeper.h"
+#include "led.h"
 #include "missionstore.h"
 #include "mavlink.h"
 #include <esp_log.h>
@@ -109,6 +110,7 @@ static void systemTask(void*) {
     paramsService();
     MissionStore::service();
     { static uint32_t tB = 0; if (now - tB >= 10) { tB = now; Beeper::update(); } }
+    Led::service();
     mark(CpuProf::SY_OTHER);
     vTaskDelay(1);
   }
@@ -139,6 +141,7 @@ static void initCore0(void*) {
 
   Flight::beginMotors();    // ESC ở trạng thái dừng càng sớm càng tốt
   Beeper::begin();
+  Led::begin();             // chỉ nạp màu + bảng mã; SPI3 khởi tạo khi LED_COUNT > 0 (trong task hệ thống, core 0)
   MissionStore::begin();
 
   Wire.begin(PIN_I2C_SDA, PIN_I2C_SCL, I2C_HZ);

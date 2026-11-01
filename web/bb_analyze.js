@@ -113,12 +113,19 @@ function stepResp(sp, gy, runs, hz) {
 // ---------------- ngân sách trễ: bộ lọc gyro + ESC (tính từ tham số) ----------------
 // Trễ nhóm ở 10–14 Hz (dải bám lệnh) của chuỗi lọc gyro mà PID nhìn thấy: notch tĩnh, notch động, notch theo ga, lọc
 // thông thấp. Mô hình liên tục, đủ chính xác khi tần số cắt << tần số vòng lặp.
+// Tần số cắt lọc động theo ga (GYRO_LPF_DYN / DTERM_LPF_DYN, firmware từ 01/11/2026) ở ga treo: như firmware,
+// k = t + 0,5·t·(1−t) với t = ga đã chuẩn hóa giữa idle và max
+function dynLpfHz(P, base, max) {
+  if (!(max > base)) return base;
+  const idle = P.MOT_IDLE ?? 0.05, top = P.MOT_MAX ?? 1, t = Math.min(1, Math.max(0, ((P.ALT_HOVER ?? 0.4) - idle) / Math.max(0.05, top - idle)));
+  return Math.round(base + (max - base) * (t + 0.5 * t * (1 - t)));
+}
 function filterDelayMs(P, notchHz) {
   const tf = w => {                               // trả về pha (rad) tại ω
     let ph = 0;
     const pt1 = fc => { ph -= Math.atan(w / (2 * Math.PI * fc)); };
     const bq = (w0, Q, notch) => { const re = w0 * w0 - w * w, im = w0 / Q * w; ph -= Math.atan2(im, re); };   // tử số (LPF: ω0², notch: ω0² − ω² > 0 khi ω < ω0) không đổi pha
-    const t = P.GYRO_LPF_TYPE ?? 1, f = P.GYRO_LPF_HZ ?? 120;
+    const t = P.GYRO_LPF_TYPE ?? 1, f = dynLpfHz(P, P.GYRO_LPF_HZ ?? 120, P.GYRO_LPF_DYN ?? 0);
     const hw = Math.round(P.GYRO_HW_LPF ?? 0);                 // lọc trong chip ICM45686 (firmware từ 26/10/2026)
     if (hw > 0) pt1(((P.IMU_ODR ?? 1) > 0.5 ? 3200 : 1600) / (2 << hw));
     if (t === 0) pt1(f); else if (t === 1) { pt1(f * 1.5538); pt1(f * 1.5538); } else bq(2 * Math.PI * f, 0.7071, false);
@@ -602,7 +609,7 @@ function modelDesign(c, hz, runs, P, odr, find, fix, metrics) {
       m.dHf = +hf.toFixed(4);
     }
     const di = {
-      p: pl, yaw: a === 2, dType: Math.round(P.DTERM_LPF_TYPE ?? 1), dHz: P.DTERM_LPF_HZ ?? 75, d2Hz: P.DTERM_LPF2_HZ ?? 150,
+      p: pl, yaw: a === 2, dType: Math.round(P.DTERM_LPF_TYPE ?? 1), dHz: dynLpfHz(P, P.DTERM_LPF_HZ ?? 75, P.DTERM_LPF_DYN ?? 0), d2Hz: P.DTERM_LPF2_HZ ?? 150,
       tpa: clamp(tpa, 0.3, 1), msMax: 1.45 + 0.4 * aggr, mtMax: 1.03 + 0.14 * aggr,
       iRatio: P0 > 1 && I0 / P0 <= 3 ? clamp(I0 / P0, 0.8, 3) : 1.65,
       dminRatio: a < 2 && D0 > 0 && Dm0 > 0 && Dm0 < D0 ? clamp(Dm0 / D0, 0.4, 1) : 1,

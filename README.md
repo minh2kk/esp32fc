@@ -173,6 +173,7 @@ Hai core trao đổi qua 2 cấu trúc dữ liệu bảo vệ bằng spinlock (s
 | `src/autofly.h` | Tự cất / hạ cánh |
 | `src/autotune.h` | AutoTune: kích thích, nhận dạng mô hình, thiết kế PID |
 | `src/mtf.cpp`, `src/mtf_proto.h` | Driver MTF-01P (MicoLink / MSP / MAVLink) |
+| `src/led.h/.cpp` | Dải LED WS2812B qua SPI3 + DMA: màu tự đặt, hiệu ứng, trạng thái bay, cảnh báo |
 | `src/webgcs.cpp` | WiFi, WebSocket, OTA |
 | `src/telemetry_fields.h` | Bảng trường telemetry nhị phân (một dòng mỗi trường) |
 | `src/cpuprof.h/.cpp` | Đo tải CPU: task FreeRTOS theo core, chặng vòng attitude, chặng task hệ thống |
@@ -183,6 +184,7 @@ Hai core trao đổi qua 2 cấu trúc dữ liệu bảo vệ bằng spinlock (s
 | `web/js/params.js`, `setup.js` | Trang tham số, lệnh cài đặt / hiệu chuẩn, chế độ, motor, nhiệm vụ, OTA |
 | `web/js/draw.js`, `dom.js` | Vẽ canvas (HUD, đồ thị), cập nhật DOM ~10 Hz |
 | `web/js/blackbox.js` | Blackbox: giải mã, FFT, đồ thị, phổ, đáp ứng bước, tải log |
+| `web/js/led.js` | Trang Thiết lập → Đèn LED |
 | `web/js/demo.js`, `boot.js` | Chế độ mô phỏng, khởi động |
 | `web/bb_analyze.js` | Bộ phân tích blackbox tự động (chạy trong Web Worker) |
 
@@ -303,6 +305,11 @@ FC tự nhận chip ở 0x76/0x77, ưu tiên BMP388/390 (ID 0x50/0x60), vẫn ch
 **Độ cao sát đất** (`src/rangeflow.h` RfEst): accel + laser 100 Hz (tin `RF_W` = 3 rad/s), quy về phương thẳng đứng theo góc nghiêng (bỏ khi nghiêng > `RF_TILT_MAX`).
 - Mẫu lỗi đơn lẻ (mất phản xạ, bụi, cỏ) bị bỏ; lệch kéo dài cùng mức = **bậc địa hình** (bay qua bàn, thềm) → dời mục tiêu AltHold cùng lượng nên máy **giữ nguyên độ cao thật**.
 - AltHold dùng laser khi thấp hơn `RF_HOLD_ALT` (4 m), cao hơn hoặc mất laser thì dùng baro; đổi nguồn dời mục tiêu đúng bằng chênh lệch hai nguồn → không giật. RTH hạ chậm theo độ cao laser; phát hiện chạm đất kiểm thêm laser.
+- **Không nâng dần độ cao khi đánh lái sát đất** (31/10/2026). Lỗi cũ: nghiêng làm laser mất mẫu (sàn tối / bóng, tia xiên không về) quá 0,3 s là chuyển sang baro. Khi bay ngang baro báo thấp (luồng gió), máy được đẩy lên; laser có lại thì độ cao mới bị giữ làm mục tiêu. Mỗi lần đánh lái máy cao thêm một chút. Bây giờ:
+  - mất laser dưới 1,5 s: vẫn giữ theo laser, tích phân accel lấp khoảng trống; mẫu đầu sau khoảng mất sửa sai số tích phân về đúng laser, không bị coi là bậc địa hình;
+  - mất lâu hơn mới chuyển baro. Laser có lại trong 8 s thì mục tiêu trả về đúng độ cao so với đất trước lúc mất, cộng phần phi công đã gạt ga;
+  - chỉ nhận bậc địa hình khi máy nghiêng dưới 15°.
+  - SITL `rf_maneuver` (AltHold 1 m, đánh lái 30 s, nghiêng > 12° mất laser, baro sai 0,06 m/(m/s)²): trôi **+0,48 m → −0,01 m**, lệch lớn nhất 0,63 → 0,14 m. `rf_long_gap` (mỗi lần mất 2 s, qua baro): trôi −0,01 m, lệch 0,29 m.
 - Mô phỏng `test/sim_rf.cpp`: nhấp nhô khi treo 0,21 → **0,09 m**, lệch 0,71 → **0,09 m**; bước nhảy ga khi đổi nguồn 0,004–0,009 (nhỏ hơn dao động ga bình thường 0,011).
 
 **Optical flow** → vận tốc ngang → **giữ vị trí không cần GPS/la bàn** (trong nhà):
@@ -318,6 +325,24 @@ FC tự nhận chip ở 0x76/0x77, ưu tiên BMP388/390 (ID 0x50/0x60), vẫn ch
 1. Cắm, mở Thiết lập → Laser & Flow: dòng chẩn đoán phải báo *hoạt động tốt*, laser ~100 Hz. Đưa tay lại gần/xa: khoảng cách đổi đúng.
 2. Hiệu chuẩn flow (tháo cánh). Sau đó cầm máy đẩy tiến: mũi tên chỉ lên; sang phải: chỉ sang phải; chỉ xoay: mũi tên gần đứng yên.
 3. Bay ANGLE + ALTHOLD thấp (~1 m): AltHold → *Nguồn độ cao* = Laser. Rồi thử POSHOLD trong phòng sáng, sàn có hoa văn.
+
+### Đèn LED WS2812B (Thiết lập → Đèn LED)
+
+**Đấu dây:** DATA → chân `LED_PIN` (mặc định **GPIO2**) qua điện trở 220–470 Ω; nguồn 5 V riêng (BEC, không lấy từ chân 5 V của ESP32 khi nhiều LED), GND chung, tụ 470–1000 µF ở đầu dải. Mức 3,3 V của ESP32 thường đủ cho WS2812B; dải dài hoặc chạy chập chờn thì thêm IC nâng mức (74AHCT125). Đặt `LED_COUNT` = số LED, rồi Ghi + Lưu. Đổi `LED_PIN` thì phải khởi động lại.
+
+**Không tốn tài nguyên bay:**
+- ESP32-S3 chỉ có 4 kênh RMT phát, cả 4 đã dành cho ESC (DShot / PWM đồng bộ), nên LED phát qua **SPI3 + DMA**: mỗi bit WS2812 = 3 bit SPI ở 2,5 MHz (0 → 100, 1 → 110), bảng mã sẵn 256 × 3 byte.
+- Chạy trong task hệ thống ở core 0, tối đa 50 Hz. Mỗi khung chỉ tra bảng và chép vào bộ đệm DMA rồi trả quyền ngay; DMA tự phát (64 LED ≈ 2,6 ms, CPU không chờ). Khung giống khung trước thì không phát (màu tĩnh chỉ làm tươi 2 Hz). `LED_COUNT` = 0 thì không khởi tạo SPI, không tốn gì. Core 1 (vòng rate) không liên quan.
+- Bảng gamma 2,2 × độ sáng chỉ tính lại khi đổi `LED_BRIGHT`. **Giới hạn dòng** `LED_MAX_MA` (ước ~20 mA mỗi kênh màu): vượt thì cả dải tự giảm sáng.
+- Màu tự đặt (64 pixel) lưu NVS khi DISARM, 1 s sau lần đổi cuối; đang bay không ghi flash.
+
+**Chế độ** `LED_MODE`: 0 tắt · 1 màu tự đặt + cảnh báo · 2 màu theo trạng thái bay · 3 chỉ màu tự đặt. Hiệu ứng `LED_FX` cho màu tự đặt: tĩnh, thở, chạy, cầu vồng (`LED_FX_SPD` lần/giây).
+- Trạng thái bay: chưa ARM thì xanh lá thở (sẵn sàng) / hổ phách (bị chặn ARM). ARM: ANGLE xanh lá, HORIZON xanh ngọc, ALTHOLD xanh lam, POSHOLD tím, ACRO trắng, RTH hồng chớp, nhiệm vụ / orbit / follow tím chạy.
+- Cảnh báo (chế độ 1 và 2), chớp đè lên cả dải: tìm máy trắng chớp đôi; mất sóng đỏ chớp nhanh; pin nguy hiểm đỏ chớp; hiệu chuẩn / thử motor xanh lam chớp; pin yếu cam chớp đôi.
+
+**Web:** dải pixel bấm để chọn (Shift = chọn một đoạn), ô chọn màu, nút tô, mẫu màu (trước xanh / sau đỏ, trái đỏ / phải xanh, trắng, cầu vồng, tắt). FC áp dụng ngay khi tô.
+
+Kiểm tra trên PC: `test/led_test.cpp` (SPI giả) giải mã ngược luồng bit thành màu và kiểm tra: mã 3 bit, reset > 280 µs, thứ tự GRB, gamma, độ sáng, giới hạn dòng, khung tĩnh chỉ phát 2 lần/giây, giảm `LED_COUNT` thì tắt LED thừa, màu trạng thái, cảnh báo, chỉ lưu flash khi DISARM.
 
 ### Tự cất / hạ cánh (công tắc AUTO CẤT/HẠ)
 
@@ -538,7 +563,7 @@ Kiểm chứng: build sạch; `test/sim_fastmath.cpp` (sai số toán nhanh, PT1
 ### Đo tải CPU, SITL, tối ưu theo số đo (27/10/2026)
 
 - **Hệ thống → Tải CPU**: % tải từng core và từng task FreeRTOS (vòng rate, attitude, WiFi, web, FFT…, kèm stack còn trống), thời gian từng chặng vòng attitude (µs/vòng so với ngân sách 2 000 µs), từng chặng task hệ thống (CRSF, GPS + flow, I2C, blackbox, web, MAVLink) và vòng rate. Bảng task chỉ lấy khi DISARM và chỉ khi trang đang mở (lấy bảng phải khóa nhân FreeRTOS vài chục µs); chặng đo bằng bộ đếm chu kỳ CPU nên luôn có, kể cả khi bay. `attUs` giờ là trung bình (trước là vòng cuối).
-- **SITL** (`test/sitl/`): biên dịch nguyên `rate_loop.cpp`, `att_loop.cpp`, `flight.cpp`, `calibration.cpp`, `autotune_ctl.cpp`, `params.cpp` cho PC; task FreeRTOS chạy lần lượt theo đồng hồ ảo (IMU 3,2 kHz -> ngắt -> vòng rate; attitude 2 ms), mô hình quad 6 bậc tự do (lực đẩy cong, motor trễ 30 ms, cản gió, mặt đất), IMU/baro/la bàn/GPS 10 Hz trễ 100 ms có nhiễu, phi công ảo. 7 kịch bản (≈ 40 s chạy tất cả): `poshold_rth` (AltHold, POSHOLD gió 3 m/s, bay tới rồi thả cần, RTH về hạ, tự DISARM), `failsafe_land`, `angle_steps`, `auto_takeoff`, `gps_glitch`, `wind_strong` (8 m/s), `stuck_ground`. Kết quả: giữ độ cao 0,04 m RMS, giữ vị trí 0,22 m RMS (gió 3 m/s) / 0,19 m (8 m/s), phanh dừng sau 0,7 m, RTH hạ cách home 0,12 m. `SITL_TRACE=a SITL_TRACE2=b` in chi tiết 10 Hz; `SITL_PROF=1` in tỉ lệ thời gian các chặng vòng attitude.
+- **SITL** (`test/sitl/`): biên dịch nguyên `rate_loop.cpp`, `att_loop.cpp`, `flight.cpp`, `calibration.cpp`, `autotune_ctl.cpp`, `params.cpp` cho PC; task FreeRTOS chạy lần lượt theo đồng hồ ảo (IMU 3,2 kHz -> ngắt -> vòng rate; attitude 2 ms), mô hình quad 6 bậc tự do (lực đẩy cong, motor trễ 30 ms, cản gió, mặt đất), IMU/baro/la bàn/GPS 10 Hz trễ 100 ms có nhiễu, phi công ảo. 9 kịch bản (≈ 40 s chạy tất cả; thêm `rf_maneuver`, `rf_long_gap` có laser 50 Hz trễ 20 ms): `poshold_rth` (AltHold, POSHOLD gió 3 m/s, bay tới rồi thả cần, RTH về hạ, tự DISARM), `failsafe_land`, `angle_steps`, `auto_takeoff`, `gps_glitch`, `wind_strong` (8 m/s), `stuck_ground`. Kết quả: giữ độ cao 0,04 m RMS, giữ vị trí 0,22 m RMS (gió 3 m/s) / 0,19 m (8 m/s), phanh dừng sau 0,7 m, RTH hạ cách home 0,12 m. `SITL_TRACE=a SITL_TRACE2=b` in chi tiết 10 Hz; `SITL_PROF=1` in tỉ lệ thời gian các chặng vòng attitude.
 - **Lỗi SITL tìm ra và đã sửa:**
   - *Hạ cánh tự động/failsafe lâu mới DISARM (8 s)*: khi chân đã chạm đất, I của vòng rate/vòng góc + giữ vị trí vẫn tích lũy -> motor lệch nhau, máy giật trên đất, không "đứng yên" đủ 1 s. Nay: đang hạ tự động mà vận tốc đứng ≈ 0 và ga ở đáy 0,15 s là xóa I; điều kiện đứng yên dùng gyro lọc 3 Hz. DISARM sau ~1,7 s.
   - *Bộ phát hiện "kẹt trên đất" báo nhầm giữa trời* (nguy hiểm: bỏ AltHold, về ga idle, rơi 1,7 m/s): so ga tức thời với đáy tức thời nên nhiễu ga khi gió giật thành "ga tăng mà không tăng tốc". Nay so ga lọc 3 Hz, và bộ giữ độ cao phải đang đòi đi lên. Kịch bản `stuck_ground` (accel lệch -0,25 g khi nằm đất) xác nhận vẫn nhận ra trường hợp thật.
@@ -547,6 +572,22 @@ Kiểm chứng: build sạch; `test/sim_fastmath.cpp` (sai số toán nhanh, PT1
 - **Vòng attitude:** theo dõi pin (hồi quy dùng `double` + `exp`, phần mềm trên ESP32-S3) chạy 10 Hz thay vì 500 Hz; cos/sin độ từ thiên chỉ tính lại khi `MAG_DECL` đổi (trước: 2–3 cặp `cosf/sinf` mỗi vòng).
 - **Blackbox ra khỏi vòng rate:** vòng rate chỉ chép khung (288 byte) vào hàng đợi 24 khung; task `bbenc` (core 1, ưu tiên 2) nén + ghi PSRAM trong thời gian rảnh. Mở/đóng phiên (hàm trên flash) cũng chuyển sang task này. Hàng đợi đầy thì bỏ khung (hiện số khung bỏ ở trang Blackbox), không chặn vòng bay.
 - **Web:** *So sánh 2 lần bay* (Blackbox → "Ghim làm mốc so sánh", mở phiên / log khác: bảng chỉ số trước–sau tô xanh/đỏ, tham số khác nhau, đáp ứng bước của mốc vẽ nét đứt; mốc lưu trong trình duyệt). *Bản đồ nền* ở trang Nhiệm vụ (bản đồ OSM hoặc ảnh vệ tinh Esri; ô đã xem + nút "Lưu vùng" được lưu trong trình duyệt để ra sân không có mạng vẫn xem được — mở trang bằng cùng địa chỉ, vd http://192.168.4.1). *Ghi CSV* ở trang Đồ thị: ghi mọi số liệu telemetry ~20 Hz rồi tải file CSV.
+
+### Rà soát bộ lọc + thuật toán, giảm tải CPU (01/11/2026)
+
+- **Bỏ phép chia float khỏi đường nóng vòng rate.** Trên ESP32-S3 phép chia float là lời gọi `__divsf3` (phần mềm, hàng chục chu kỳ). Trước đây mỗi vòng có khoảng 15 phép chia: đổi đơn vị IMU ×6, PID (1/dt, D_min, I-relax, TPA, anti-gravity), mixer (đổi lực đẩy → ga ×4). Giờ dùng nhân với nghịch đảo, và nghịch đảo chỉ tính lại khi dt hoặc tham số đổi. Hệ số notch động: 4 → 2 phép chia mỗi lần đặt. Kết quả số không đổi: `sim_pid`, `sim_mixer`, `sim_dyn`, `sim_thrnotch` và SITL ra giống hệt từng dòng. Đường nóng vẫn 100 % IRAM (kiểm bằng disassembly).
+- **Lọc gyro / D-term động theo ga** (`GYRO_LPF_DYN`, `DTERM_LPF_DYN`; 0 = tắt, mặc định tắt). `GYRO_LPF_HZ` / `DTERM_LPF_HZ` là tần số cắt ở idle, tham số `_DYN` là tần số cắt ở ga tối đa, đường cong giống Betaflight (expo 5). Cập nhật mỗi 8 vòng, làm tròn 1 Hz, nên hệ số chỉ tính lại khi tần số thật sự đổi. Mô phỏng `test/sim_dynlpf.cpp` (rung motor theo ga, có notch động):
+
+  | Cấu hình | ga | nhiễu gyro | nhiễu D | trễ gyro (30 Hz) | trễ D |
+  |---|---|---|---|---|---|
+  | Cố định 120 / 75 Hz | 0,5 | 0,75 dps | 155 dps/s | 2,20 ms | 6,05 ms |
+  | Động 120→250 / 75→140 Hz | 0,5 | 0,88 dps | 231 dps/s | 1,53 ms | 4,48 ms |
+  | Động 120→250 / 75→140 Hz | 0,75 | 1,43 dps | 261 dps/s | 1,38 ms | 4,13 ms |
+
+  Bớt 0,7–0,8 ms trễ gyro và 1,6–1,9 ms trễ D-term, đổi lại nhiễu tăng 20–70 %. Không có lọc RPM (cần DShot hai chiều) thì đây là đánh đổi, không phải lợi thuần, nên mặc định tắt. Nên thử khi blackbox cho thấy gyro sạch (bộ phân tích báo "gyro sạch") mà vẫn muốn bám lệnh nhanh hơn. Trang Tuning → Bộ lọc vẽ đáp ứng theo tần số cắt FC đang dùng.
+- **Làm mượt RC tự động** (`RC_SMOOTH_HZ` = 0, mặc định mới): FC đếm số gói CRSF mỗi giây và đặt tần số làm mượt setpoint ≈ 1/5 tốc độ gói (ELRS 150 Hz → 30 Hz, 250 Hz → 50 Hz, 500 Hz+ → 80 Hz; mất sóng → 40 Hz). Link nhanh bớt trễ (40 → 80 Hz ở 500 Hz: PT2 bớt ~2 ms); link chậm thì mượt hơn để không thấy bậc thang. Đặt số > 0 để cố định như cũ. Web hiện tần số đang dùng và số gói/giây.
+- **I-term rotation** (`ITERM_ROT`, mặc định tắt, như `iterm_rotation` của Betaflight): xoay phần I roll/pitch ngược chiều khi máy quay yaw, để phần bù gió giữ đúng hướng thế giới khi xoay yaw nhanh. Phần I bù lệch trọng tâm thì gắn với thân máy, nên khi treo xoay mũi chậm không nên bật. Kiểm tra: thân quay 90°, vector I đi đúng từ roll sang −pitch.
+- SITL có thêm `SITL_P="TÊN=giá trị,…"` để đổi tham số khi so sánh, ví dụ `SITL_P="GYRO_LPF_DYN=250,DTERM_LPF_DYN=140,ITERM_ROT=1"`. Cả 9 kịch bản vẫn ĐẠT, kể cả khi bật các tính năng mới.
 
 ## Quy trình trước chuyến bay đầu tiên
 

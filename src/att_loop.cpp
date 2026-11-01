@@ -115,7 +115,7 @@ static uint16_t rcCh(const uint16_t* ch, float idx) { int i = (int)idx - 1; retu
 static void loadAngleConfig(Pid::AngleConfig& c) {
   c.p = PRM(ANG_P); c.i = PRM(ANG_I); c.iMax = PRM(ANG_I_MAX); c.ff = PRM(ANG_FF);
   c.maxAngle = PRM(ANG_MAX); c.rateMax = PRM(ANG_RATE_MAX); c.hznTrans = PRM(HZN_TRANS);
-  c.smoothHz = PRM(RC_SMOOTH_HZ); c.ffLpfHz = PRM(FF_LPF_HZ);
+  c.smoothHz = rcSmoothNow(); c.ffLpfHz = PRM(FF_LPF_HZ);
 }
 
 
@@ -190,6 +190,17 @@ void attitudeLoop(void*) {
     Vec3 a{ s.aSum.x / s.n, s.aSum.y / s.n, s.aSum.z / s.n };
 
     if ((cfgCounter++ & 31) == 0) loadAngleConfig(acfg);
+    // Làm mượt RC tự động (RC_SMOOTH_HZ = 0): đo số gói RC/giây; tần số làm mượt ~ 1/5 tốc độ gói (gói thưa = bước
+    // setpoint lớn -> cần mượt hơn; gói dày -> bớt trễ). ELRS 150 Hz -> 30 Hz, 250 Hz -> 50 Hz, 500 Hz+ -> 80 Hz.
+    {
+      static uint32_t rf0 = 0, rt0 = 0; uint32_t nm = millis();
+      if (nm - rt0 >= 1000) {
+        uint32_t f = gRc.frames; float hz = rt0 ? (f - rf0) * 1000.0f / (nm - rt0) : 0; rf0 = f; rt0 = nm;
+        gFc.rcHz = gFc.rcHz > 0 && hz > 0 ? gFc.rcHz + (hz - gFc.rcHz) * 0.5f : hz;
+        float a = gRc.link && gFc.rcHz > 10 ? constrain(gFc.rcHz * 0.2f, 20.0f, 80.0f) : 40.0f;
+        if (fabsf(a - gFc.rcSmoothHz) > 2.0f || gFc.rcSmoothHz == 0) gFc.rcSmoothHz = roundf(a);   // không nhảy theo dao động nhỏ
+      }
+    }
 
     // ---- Kiểm tra chiều la bàn so với gyro ----
     // Khi xoay máy, hướng la bàn phải đổi CÙNG chiều với gyro yaw. Ngược chiều = la bàn bị
@@ -349,7 +360,7 @@ void attitudeLoop(void*) {
           lastDist = seq; lastDistUs = us;
           if (PRM(RF_ENABLE) > 0.5f && ok && dm > 0.02f && dm < PRM(RF_MAX) && tiltDeg < PRM(RF_TILT_MAX)) {
             RF::RfConfig rc; rc.w = PRM(RF_W);
-            rfE.update(rc, dm * upZ, dtm, altE.vz, altE.bias);
+            rfE.update(rc, dm * upZ, dtm, altE.vz, altE.bias, tiltDeg < 15.0f);
           }
         }
       }
@@ -372,13 +383,22 @@ void attitudeLoop(void*) {
     // ---- Nguồn độ cao cho bộ giữ độ cao: ToF khi sát đất, baro khi cao hoặc mất ToF ----
     // Đổi nguồn thì dời mục tiêu đúng bằng chênh lệch hai nguồn -> không giật. Bậc địa hình (bàn, thềm) cũng dời
     // mục tiêu -> máy giữ nguyên độ cao thật thay vì nhảy theo mặt vật cản.
+    // Mất laser ngắn (< RfConfig::gap, vd nghiêng làm tia xiên không về): vẫn giữ theo laser, accel lấp chỗ trống.
+    // Mất lâu hơn mới đổi sang baro; laser có lại trong 8 s thì trả mục tiêu về đúng độ cao so với đất trước lúc mất
+    // (cộng phần phi công đã gạt ga) — không giữ lại phần baro sai làm máy cao lên (bay ngang baro báo thấp).
     static bool surface = false;
-    bool rfOk = PRM(RF_ENABLE) > 0.5f && rfE.healthy(RF::RfConfig());
+    static float lossSh = 0; static uint32_t lossMs = 0; static bool lossMem = false;
+    const RF::RfConfig rfCfg;
+    bool rfOk = PRM(RF_ENABLE) > 0.5f && rfE.healthy(rfCfg);
     {
       float hAlt = PRM(RF_HOLD_ALT);
-      bool want = rfOk && rfE.alt < (surface ? hAlt + 0.5f : hAlt);
+      bool keep = PRM(RF_ENABLE) > 0.5f && rfE.bridging(rfCfg);
+      bool want = surface ? keep && rfE.alt < hAlt + 0.5f : rfOk && rfE.alt < hAlt;
       if (want != surface) {
         float sh = want ? rfE.alt - altE.alt : altE.alt - rfE.alt;
+        if (want && lossMem && millis() - lossMs < 8000 && hold.active) sh = -lossSh;   // bỏ đúng độ dời lúc mất, giữ phần phi công gạt
+        if (!want) { lossMem = !keep; lossSh = sh; lossMs = millis(); }
+        else lossMem = false;
         if (hold.active) hold.target += sh;
         af.shift(sh);
         surface = want;

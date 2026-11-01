@@ -305,6 +305,10 @@
   X("x.2", u, 0, gFc.crashWhy) \
   X("x.3", u, 0, gFc.crashCount) \
   X("x.4", f, 0, gFc.thrNotchHz) \
+  X("flt.0", f, 0, gFc.gyroLpfHz) \
+  X("flt.1", f, 0, gFc.dtermLpfHz) \
+  X("flt.2", f, 0, gFc.rcHz) \
+  X("flt.3", f, 0, gFc.rcSmoothHz) \
   X("x.5", f, 2, gFc.windN) \
   X("x.6", f, 2, gFc.windE) \
   X("x.7", i, 0, gFc.windOk ? 1 : 0) \

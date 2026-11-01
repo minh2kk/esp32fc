@@ -246,8 +246,10 @@ function drawFilt() {
   const c = $("#filtCv"); const [g, W, H] = sizeCanvas(c);
   g.fillStyle = css("--panel2"); g.fillRect(0, 0, W, H);
   const P = n => pval(n) ?? 0;
-  const gt = Math.round(P("GYRO_LPF_TYPE")), gf = P("GYRO_LPF_HZ"), nh = P("GYRO_NOTCH_HZ"), nc = P("GYRO_NOTCH_CUT");
-  const dt = Math.round(P("DTERM_LPF_TYPE")), df = P("DTERM_LPF_HZ"), d2 = P("DTERM_LPF2_HZ");
+  // lọc động theo ga: vẽ theo tần số cắt FC đang dùng (telemetry), không có thì theo tham số
+  const T = S.T, live = !!(S.conn && T && T.flt && T.flt[0] > 0);
+  const gt = Math.round(P("GYRO_LPF_TYPE")), gf = live ? T.flt[0] : P("GYRO_LPF_HZ"), nh = P("GYRO_NOTCH_HZ"), nc = P("GYRO_NOTCH_CUT");
+  const dt = Math.round(P("DTERM_LPF_TYPE")), df = live && T.flt[1] > 0 ? T.flt[1] : P("DTERM_LPF_HZ"), d2 = P("DTERM_LPF2_HZ");
   const fs = P("IMU_ODR") > 0.5 ? 3200 : 1600, fmax = Math.min(800, fs / 2);
   const dq = P("DYN_NOTCH_Q"), dyn = dynFreqs();
   const gyroH = f => lpMag(gt, gf, f) * notchMag(nh, nc, f) * dyn.reduce((a, f0) => a * notchQMag(f0, dq, f), 1);
@@ -264,7 +266,8 @@ function drawFilt() {
   curve(gyroH, css("--s3")); curve(dH, css("--s1"));
   dyn.forEach(f0 => { g.strokeStyle = css("--s1"); g.globalAlpha = 0.35; g.setLineDash([3, 3]); g.beginPath(); g.moveTo(X(f0), 8); g.lineTo(X(f0), 8 + h); g.stroke(); g.setLineDash([]); g.globalAlpha = 1; });
   const f0 = 100, ph = lpPhase(gt, gf, f0) + dyn.reduce((a, fn) => a + notchQPhase(fn, dq, f0), 0), phD = ph + lpPhase(dt, df, f0) + lpPhase(0, d2, f0);
-  $("#filtDelay").textContent = `Trễ ở 100 Hz: gyro ${(ph / (2 * Math.PI * f0) * 1000).toFixed(2)} ms · D-term ${(phD / (2 * Math.PI * f0) * 1000).toFixed(2)} ms`;
+  $("#filtDelay").textContent = `Trễ ở 100 Hz: gyro ${(ph / (2 * Math.PI * f0) * 1000).toFixed(2)} ms · D-term ${(phD / (2 * Math.PI * f0) * 1000).toFixed(2)} ms` +
+    (live ? ` · đang dùng: gyro ${gf} Hz, D ${df} Hz · làm mượt RC ${T.flt[3]} Hz${T.flt[2] > 0 ? ` (${Math.round(T.flt[2])} gói/s)` : ""}` : "");
 }
 
 // ---- Laser & flow ----

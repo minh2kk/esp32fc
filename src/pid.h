@@ -27,6 +27,7 @@ struct RateConfig {
   float ffLpfHz = 25, rcSmoothHz = 40;
   bool  relax = true; float relaxHz = 15, relaxThr = 40;
   float antiGrav = 3.5f;
+  bool  itermRot = false;         // xoay I roll/pitch theo yaw đã quay (ITERM_ROT)
   float tpaRate = 0.65f, tpaBp = 0.35f; int tpaMode = 1;   // 0 = PD, 1 = D
   uint8_t dType = 1; float dHz = 75, d2Hz = 150;
   float fs = 3200;                // tần số vòng (cho biquad)
@@ -42,16 +43,32 @@ class RateController {
   // Ép inline vào rateLoop (IRAM). Không dùng IRAM_ATTR cho hàm inline trong header: literal bị đặt ra flash.
   FC_INLINE void update(const RateConfig& c, const float spIn[3], const float rate[3], float throttle,
               bool resetI, uint8_t satMask, float dt, float out[3], RateDiag* dg = nullptr) {
-    // Nghịch đảo tính 1 lần (phép chia float trên S3 là lời gọi hàm ROM)
-    const float invDt = 1.0f / dt, invDminFull = 1.0f / FM::fmx(c.dminFull, 1.0f), invRelaxThr = 1.0f / FM::fmx(c.relaxThr, 1e-3f);
+    // Phép chia float trên S3 là lời gọi __divsf3 (phần mềm): nghịch đảo chỉ tính lại khi dt / tham số đổi
+    // (dt là bội số chu kỳ mẫu IMU nên gần như không đổi) -> đường chính không còn phép chia nào.
+    if (dt != cDt_) { cDt_ = dt; invDt_ = 1.0f / dt; }
+    if (c.dminFull != cDmin_ || c.relaxThr != cRelax_ || c.tpaBp != cBp_) {
+      cDmin_ = c.dminFull; cRelax_ = c.relaxThr; cBp_ = c.tpaBp;
+      invDmin_ = 1.0f / FM::fmx(c.dminFull, 1.0f); invRelax_ = 1.0f / FM::fmx(c.relaxThr, 1e-3f);
+      invBp_ = c.tpaBp < 1.0f ? 1.0f / (1.0f - c.tpaBp) : 0.0f;
+    }
+    const float invDt = invDt_, invDminFull = invDmin_, invRelaxThr = invRelax_;
     // TPA
     float tpa = 1.0f;
     if (throttle > c.tpaBp && c.tpaBp < 1.0f)
-      tpa = 1.0f - c.tpaRate * clampf((throttle - c.tpaBp) / (1.0f - c.tpaBp), 0.0f, 1.0f);
+      tpa = 1.0f - c.tpaRate * clampf((throttle - c.tpaBp) * invBp_, 0.0f, 1.0f);
     // Anti-gravity: tăng I khi ga đổi nhanh
     float thrHp = throttle - thrLp_.apply(throttle, 5.0f, dt);
-    float ag = 1.0f + c.antiGrav * clampf(fabsf(thrHp) / 0.1f, 0.0f, 1.0f);
+    float ag = 1.0f + c.antiGrav * clampf(fabsf(thrHp) * 10.0f, 0.0f, 1.0f);
 
+    // I-term rotation (như iterm_rotation của Betaflight, mặc định TẮT): coi phần I roll/pitch là mô-men bù cố định
+    // theo hướng thế giới (gió) và xoay ngược nó trong khung thân khi máy quay yaw — hữu ích khi xoay yaw nhanh / bay
+    // acro trong gió. Phần I bù lệch trọng tâm / motor lệch lại gắn với thân máy, nên khi treo xoay mũi chậm thì
+    // KHÔNG nên bật. Khung FRD: vector cố định theo thế giới, thân quay +ψ quanh z -> x' = x + ψ·y, y' = y − ψ·x.
+    if (c.itermRot) {
+      const float yaw = rate[2] * dt * 0.017453293f;             // rad quay được trong vòng này (yaw + = quay phải)
+      const float i0 = iTerm_[0], i1 = iTerm_[1];
+      iTerm_[0] = i0 + yaw * i1; iTerm_[1] = i1 - yaw * i0;
+    }
     for (int a = 0; a < 3; a++) {
       const AxisGains& g = c.ax[a];
       // Làm mượt setpoint (bước 50–500 Hz từ RC/vòng ngoài -> đường cong mượt)
@@ -116,6 +133,7 @@ class RateController {
   Pt2 spSmooth_[3], actLp_[3];
   Pt1 ffLp_[3], relaxLp_[3], dLp2_[3], thrLp_;
   LowPass dLp_[3];
+  float cDt_ = -1, invDt_ = 0, cDmin_ = -1, cRelax_ = -1, cBp_ = -1, invDmin_ = 0, invRelax_ = 0, invBp_ = 0;
   float spPrev_[3] = {0, 0, 0}, prevLow_[3] = {0, 0, 0}, prevRate_[3] = {0, 0, 0}, iTerm_[3] = {0, 0, 0}, act_[3] = {0, 0, 0}, outPrev_[3] = {0, 0, 0};
 };
 

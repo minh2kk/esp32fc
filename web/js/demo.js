@@ -2,7 +2,7 @@
 // (embed_web.py ghép các file js/*.js theo thứ tự trong index.html thành một <script>)
 /* ======================= DEMO / SIMULATOR ======================= */
 const Demo = (() => {
-  let timer = null, t0 = 0, armed = false, cal = [0, 0, 0, 0], calT = 0, mt = { active: false, v: [0, 0, 0, 0], last: 0 }, P = {}, fftOn = false, cpuOn = false, cpuK = 0, bbUsed = 0, bbSaved = 0, bbSaveT = 0, demoAt = { st: 0, ax: 0, prog: 0, have: 0 };
+  let timer = null, t0 = 0, armed = false, cal = [0, 0, 0, 0], calT = 0, mt = { active: false, v: [0, 0, 0, 0], last: 0 }, P = {}, fftOn = false, cpuOn = false, cpuK = 0, bbUsed = 0, bbSaved = 0, bbSaveT = 0, demoAt = { st: 0, ax: 0, prog: 0, have: 0 }, demoLed = "00ff00".repeat(4).concat("ff0000".repeat(4)).repeat(8);
   const base = [21.028511, 105.854167];
   let dMis = [[21.028691, 105.854167, 12, 0, 0], [21.028691, 105.854407, 15, 3, 0], [21.028421, 105.854407, 15, 0, 0], [21.028511, 105.854167, 2, 0, 1]].map(w => w.slice()), dCm = 0, dMap = 0;
   function emit(m) { setTimeout(() => onMsg(m), 0); }
@@ -93,6 +93,8 @@ const Demo = (() => {
       case "demo_arm": armed = !armed; msg(armed ? "ARMED (ANGLE)" : "DISARMED"); break;
       case "fft_on": fftOn = !!o.on; break;
       case "cpu_on": cpuOn = !!o.on; break;
+      case "led_get": emit({ t: "led", c: demoLed }); break;
+      case "led_set": demoLed = (o.c + demoLed.slice(o.c.length)).slice(0, 384); break;
       case "atune_get": emit({ t: "atune", have: demoAt.have, applied: demoAt.have, saved: 0, st: demoAt.st, ax: [
         { ok: 1, A: 33840, tau: 24, d: 2.5, r2: 0.984, wc: 11.5, pm: 55, old: [42, 70, 28, 20, 60], new: [57.5, 95.8, 51, 36.4, 88.7] },
         { ok: 1, A: 31200, tau: 25, d: 2.5, r2: 0.972, wc: 11.2, pm: 54, old: [46, 75, 32, 23, 65], new: [60.1, 98.0, 54.2, 39.0, 96.2] },

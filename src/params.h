@@ -29,6 +29,7 @@
   X(RATE_YAW_F,    50,     0, 500,   "PID",     0, "Rate Yaw feedforward") \
   X(PID_I_MAX,     0.3,    0, 0.6,   "PID",     0, "Giới hạn tích phân I (đơn vị ga)") \
   X(PID_MAX,       0.6,    0.1, 1,   "PID",     0, "Giới hạn tổng đầu ra PID mỗi trục") \
+  X(ITERM_ROT,     0,      0, 1,     "PID",     0, "Xoay I roll/pitch theo góc yaw đã quay (bay acro xoay yaw nhanh trong gió); treo xoay mũi chậm thì để 0") \
   X(D_MIN_FULL,    4000,   500, 20000,"PID",    0, "Gia tốc góc (deg/s²) để D tăng từ D min lên D max") \
   X(FF_LPF_HZ,     25,     5, 100,   "PID",     0, "Lọc feedforward (Hz)") \
   X(ITERM_RELAX,   1,      0, 1,     "PID",     0, "I-term relax roll/pitch (1 = bật)") \
@@ -65,10 +66,12 @@
   X(DTERM_LPF_TYPE,1,      0, 2,     "Filter",  0, "Kiểu lọc D-term tầng 1: 0 = PT1, 1 = PT2, 2 = biquad") \
   X(DTERM_LPF_HZ,  75,     20, 300,  "Filter",  0, "Lọc D-term tầng 1 (Hz)") \
   X(DTERM_LPF2_HZ, 150,    0, 500,   "Filter",  0, "Lọc D-term tầng 2 PT1 (Hz), 0 = tắt") \
+  X(GYRO_LPF_DYN,  0,      0, 500,   "Filter",  0, "Lọc gyro động: tần số cắt ở ga tối đa (Hz); GYRO_LPF_HZ là mức ở idle. 0 = tắt (cố định)") \
+  X(DTERM_LPF_DYN, 0,      0, 300,   "Filter",  0, "Lọc D-term động: tần số cắt ở ga tối đa (Hz); DTERM_LPF_HZ là mức ở idle. 0 = tắt") \
   X(ACC_LPF_HZ,    20,     5, 80,    "Filter",  0, "Lọc accel (PT2, Hz) cho AHRS và ước lượng độ cao; giảm nếu rung lớn") \
   X(GYRO_HW_LPF,   1,      0, 3,     "Filter",  1, "Lọc chống chồng phổ trong chip ICM45686 cho gyro: 0 tắt, 1 = ODR/4 (800 Hz ở 3,2 kHz, trễ ~0,2 ms), 2 = ODR/8, 3 = ODR/16") \
   X(ACC_HW_LPF,    2,      0, 3,     "Filter",  1, "Lọc chống chồng phổ trong chip cho accel: 0 tắt, 1 = ODR/4, 2 = ODR/8 (400 Hz ở 3,2 kHz), 3 = ODR/16") \
-  X(RC_SMOOTH_HZ,  40,     5, 150,   "Filter",  0, "Làm mượt setpoint từ tay điều khiển (Hz)") \
+  X(RC_SMOOTH_HZ,  0,      0, 150,   "Filter",  0, "Làm mượt setpoint từ tay điều khiển (Hz); 0 = tự động theo số gói RC/giây (150 Hz -> 30, 250 -> 50, 500 -> 80)") \
   X(AHRS_KP,       0.8,    0, 10,    "Filter",  0, "Mahony Kp (độ tin accel/mag)") \
   X(AHRS_KI,       0.02,   0, 1,     "Filter",  0, "Mahony Ki") \
   X(AHRS_MAG_KP,   2.0,    0, 10,    "Filter",  0, "Hệ số kéo hướng AHRS về la bàn") \
@@ -232,6 +235,13 @@
   X(FENCE_ACT,     1,      0, 2,     "Safety",  0, "Vượt hàng rào: 0 = chỉ báo, 1 = RTH, 2 = hạ tại chỗ") \
   X(BEEP_EN,       1,      0, 1,     "Safety",  0, "Còi báo: ARM/DISARM, pin yếu, mất sóng, tìm máy") \
   X(BEEP_PIN,      21,     0, 48,    "Safety",  1, "Chân còi (còi chủ động qua transistor, mức cao = kêu); 0 = không dùng") \
+  X(LED_PIN,       2,      0, 48,    "LED",     1, "Chân DATA dải LED WS2812B (qua SPI3 + DMA, không dùng RMT của ESC); 0 = không dùng") \
+  X(LED_COUNT,     0,      0, 64,    "LED",     0, "Số LED trên dải (0 = tắt hẳn, không tốn CPU)") \
+  X(LED_BRIGHT,    30,     0, 100,   "LED",     0, "Độ sáng (%), đã hiệu chỉnh gamma") \
+  X(LED_MODE,      1,      0, 3,     "LED",     0, "0 tắt, 1 màu tự đặt + cảnh báo, 2 màu theo trạng thái bay, 3 chỉ màu tự đặt") \
+  X(LED_FX,        0,      0, 3,     "LED",     0, "Hiệu ứng cho màu tự đặt: 0 tĩnh, 1 thở, 2 chạy, 3 cầu vồng") \
+  X(LED_FX_SPD,    1,      0.1, 5,   "LED",     0, "Tốc độ hiệu ứng (lần/giây)") \
+  X(LED_MAX_MA,    1500,   100, 5000,"LED",     0, "Giới hạn dòng ước tính của dải LED (mA): vượt thì tự giảm sáng") \
   /* ---- Lọc / mixer bổ sung ---- */ \
   X(THR_NOTCH,     1,      0, 1,     "Filter",  0, "Notch theo ga: học quan hệ tần số rung motor ~ ga từ FFT, bám tức thì khi đổi ga") \
   X(THR_NOTCH_Q,   4,      1, 10,    "Filter",  0, "Q của notch theo ga") \

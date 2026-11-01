@@ -21,6 +21,8 @@ struct RfConfig {
   float stepGate = 0.25f;  // sai lệch tối thiểu coi là bất thường (m)
   int stepN = 6;           // số mẫu liên tiếp để xác nhận bậc địa hình (~60 ms ở 100 Hz)
   float timeout = 0.3f;    // không có mẫu tốt quá lâu -> không hợp lệ (s)
+  float gap = 1.5f;        // mất mẫu ngắn hơn: bộ giữ độ cao vẫn dùng laser (tích phân accel lấp chỗ trống), không đổi sang baro
+  float snapAge = 0.15f;   // mẫu đầu sau khoảng mất dài hơn: lấy lại theo laser, không xét bậc địa hình
 };
 
 struct RfEst {
@@ -29,9 +31,10 @@ struct RfEst {
   bool init = false;
   float age = 1e9f;        // thời gian từ mẫu tốt gần nhất (s)
   float step = 0;          // tổng bậc địa hình chưa được bộ giữ độ cao lấy (m)
-  uint32_t steps = 0, spikes = 0;
+  uint32_t steps = 0, spikes = 0, snaps = 0;
 
   bool healthy(const RfConfig& c) const { return init && age < c.timeout; }
+  bool bridging(const RfConfig& c) const { return init && age < c.gap; }   // còn lấp được khoảng mất mẫu
 
   void predict(float accUp, float dt) {
     age += dt;
@@ -42,14 +45,22 @@ struct RfEst {
     vz = clampf(vz, -20, 20);
   }
   // meas: AGL đo được (m, đã quy về phương thẳng đứng). vzHint/biasHint: từ bộ ước lượng baro khi khởi tạo lại.
-  void update(const RfConfig& c, float meas, float dtm, float vzHint, float biasHint) {
-    if (!init || age > 0.5f) {
+  // steady: máy đang gần phẳng — chỉ khi đó mới nhận bậc địa hình (lúc nghiêng, lệch đo do tia xiên / trễ đo không
+  // được thành "bậc" và cộng dồn vào mục tiêu độ cao).
+  void update(const RfConfig& c, float meas, float dtm, float vzHint, float biasHint, bool steady = true) {
+    if (!init || age > c.gap) {
       alt = meas; vz = vzHint; bias = biasHint; init = true; age = 0; pend_ = 0; innovSd = 0.03f;
       return;
     }
     float e = meas - alt;
+    if (age > c.snapAge) {                  // vừa lấp một khoảng mất mẫu bằng accel: sửa sai số tích phân về laser
+      alt = meas; vz += clampf(0.5f * e / age, -0.5f, 0.5f);
+      pend_ = 0; age = 0; snaps++;
+      return;
+    }
     float gate = fmaxf(c.stepGate, 5.0f * innovSd);
     if (fabsf(e) > gate) {
+      if (!steady) { pend_ = 0; return; }   // đang nghiêng: bỏ mẫu, không tích lũy bậc
       // cùng phía, cùng mức với các mẫu bất thường trước -> tích lũy để xác nhận bậc
       if (pend_ > 0 && e * pendE_ > 0 && fabsf(e - pendE_) < 0.15f + 0.1f * fabsf(pendE_)) {
         pendE_ += (e - pendE_) / (pend_ + 1); pend_++;

@@ -17,6 +17,12 @@ FC_INLINE float throttleOf(float T, float e) {
   if (e < 1e-3f) return T;
   return (-(1.0f - e) + FM::sqrt_((1.0f - e) * (1.0f - e) + 4.0f * e * T)) / (2.0f * e);
 }
+// Như throttleOf nhưng nhận sẵn 1/(2e) (mixer: 4 motor mỗi vòng rate, không chia)
+FC_INLINE float throttleOfInv(float T, float e, float inv2e) {
+  T = clampf(T, 0.0f, 1.0f);
+  if (e < 1e-3f) return T;
+  return (-(1.0f - e) + FM::sqrt_((1.0f - e) * (1.0f - e) + 4.0f * e * T)) * inv2e;
+}
 
 // ---------------- Ước lượng độ cao ----------------
 // Accel (tích phân 2 lần, dự đoán 500 Hz) + baro (sửa vị trí, vận tốc, bias accel) theo bộ lọc bù 3 bậc.

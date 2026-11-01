@@ -61,11 +61,12 @@ function paramRows(names) {
 }
 function buildParamForms() {
   $("#fsParams").innerHTML = paramRows(["BATT_CELLS", "BATT_WARN", "BATT_CRIT", "BATT_SCALE", "BATT_COMP", "FS_TIMEOUT", "FS_ACTION", "FS_DESCENT", "FS_DESC_MAXT", "FS_THR", "FS_LAND_TIME", "LAND_DISARM", "ARM_MAX_ANG", "ARM_THR_MAX"]);
-  $("#tuneExtra").innerHTML = paramRows(["D_MIN_FULL", "FF_LPF_HZ", "ITERM_RELAX", "ITERM_RLX_HZ", "ITERM_RLX_THR", "ANTI_GRAV", "TPA_RATE", "TPA_BP", "TPA_MODE", "PID_I_MAX", "PID_MAX"]);
+  $("#tuneExtra").innerHTML = paramRows(["ITERM_ROT", "D_MIN_FULL", "FF_LPF_HZ", "ITERM_RELAX", "ITERM_RLX_HZ", "ITERM_RLX_THR", "ANTI_GRAV", "TPA_RATE", "TPA_BP", "TPA_MODE", "PID_I_MAX", "PID_MAX"]);
   $("#angParams").innerHTML = paramRows(["ANG_P", "ANG_I", "ANG_I_MAX", "ANG_FF", "ANG_MAX", "ANG_RATE_MAX", "HZN_TRANS"]);
   $("#ahrsParams").innerHTML = paramRows(["AHRS_KP", "AHRS_KI", "AHRS_MAG_KP"]);
   $("#navParams").innerHTML = paramRows(["NAV_POS_P", "NAV_VEL_P", "NAV_VEL_I", "NAV_VEL_IMAX", "NAV_MAX_SPEED", "NAV_ACCEL", "NAV_MAX_BANK", "NAV_OUT_HZ", "NAV_STICK_DB",
     "NAV_MIN_SATS", "NAV_MAX_HACC", "GPS_DELAY_MS", "NAV_EST_POS_W", "NAV_EST_VEL_W", "NAV_GLITCH_M"]);
+  $("#ledParams").innerHTML = paramRows(["LED_PIN", "LED_COUNT", "LED_BRIGHT", "LED_MODE", "LED_FX", "LED_FX_SPD", "LED_MAX_MA"]);
   $("#rfParams").innerHTML = paramRows(["RF_ENABLE", "RF_MAX", "RF_HOLD_ALT", "RF_W", "RF_TILT_MAX", "FLOW_ENABLE", "FLOW_QMIN", "FLOW_IGN_ST", "FLOW_MAX_ALT", "FLOW_VEL_W", "FLOW_DELAY_MS", "FLOW_MXX", "FLOW_MXY", "FLOW_MYX", "FLOW_MYY", "FLOW_CAL_UNIT", "MTF_BAUD", "MTF_HB"]);
   $("#rthParams").innerHTML = paramRows(["RTH_ALT", "RTH_CLIMB_SPD", "RTH_CLIMB_FIRST", "RTH_SPEED", "RTH_MIN_DIST", "RTH_LOIT_T", "RTH_LAND_SPD", "RTH_LAND_SLOW", "RTH_SLOW_ALT", "RTH_YAW", "RTH_ABORT_M"]);
   $("#dynParams").innerHTML = paramRows(["DYN_NOTCH_CNT", "DYN_NOTCH_Q", "DYN_NOTCH_MIN", "DYN_NOTCH_MAX"]);
@@ -76,7 +77,7 @@ function buildParamForms() {
   $("#atParams").innerHTML = paramRows(["AT_AGGR", "AT_RATE", "AT_FF", "AT_DMAX"]);
   $("#bbParams").innerHTML = paramRows(["BB_RATE", "BB_SAVE"]) + `<div class="row" style="margin-top:8px"><button class="btn pri" data-act="write">Ghi</button><button class="btn" data-act="save">Lưu flash</button></div>`;
   $("#rateParams").innerHTML = paramRows(["RC_RATE_RP", "RC_RATE_Y", "RC_EXPO_RP", "RC_EXPO_Y", "RC_DEADBAND"]);
-  $("#filtParams").innerHTML = paramRows(["IMU_ODR", "GYRO_HW_LPF", "ACC_HW_LPF", "GYRO_LPF_TYPE", "GYRO_LPF_HZ", "GYRO_NOTCH_HZ", "GYRO_NOTCH_CUT", "DTERM_LPF_TYPE", "DTERM_LPF_HZ", "DTERM_LPF2_HZ", "ACC_LPF_HZ", "RC_SMOOTH_HZ"]);
+  $("#filtParams").innerHTML = paramRows(["IMU_ODR", "GYRO_HW_LPF", "ACC_HW_LPF", "GYRO_LPF_TYPE", "GYRO_LPF_HZ", "GYRO_LPF_DYN", "GYRO_NOTCH_HZ", "GYRO_NOTCH_CUT", "DTERM_LPF_TYPE", "DTERM_LPF_HZ", "DTERM_LPF_DYN", "DTERM_LPF2_HZ", "ACC_LPF_HZ", "RC_SMOOTH_HZ"]);
   $("#altParams").innerHTML = `<dl class="kv" style="margin-bottom:10px"><dt>Ga treo đang dùng</dt><dd id="aHov">—</dd><dt>Độ cao ước lượng / mục tiêu</dt><dd id="aAlt">—</dd><dt>Vận tốc đứng</dt><dd id="aVz">—</dd><dt>Bias accel trục đứng</dt><dd id="aBias">—</dd><dt>Bù trôi baro theo GPS</dt><dd id="aCorr">—</dd><dt>Nhiễu baro khi bay (σ)</dt><dd id="aInn">—</dd><dt>Gia tốc đứng đặt / đo</dt><dd id="aAcc">—</dd><dt>Bù điện áp pin</dt><dd id="aComp">—</dd><dt>Nguồn độ cao</dt><dd id="aSrc">—</dd><dt>Nhiễu baro (10 s, đứng yên)</dt><dd id="aNoise">—</dd><dt>Rung X / Y / Z (m/s²)</dt><dd id="aVib">—</dd><dt>Trạng thái</dt><dd id="aState">—</dd></dl>` +
     `<p class="small muted" style="margin:0 0 8px">Độ cao = accel tích phân 2 lần (nhanh, mượt) + baro sửa chậm (đã bù trễ bộ lọc IIR của BMP280) + vận tốc GPS. Vòng gia tốc giữ lực đẩy ổn định trước khi kịp lệch độ cao.</p>` +
     paramRows(["ALT_HOVER", "ALT_HOVER_LRN", "THR_TILT_COMP", "ALT_P", "VEL_P", "VEL_I", "ALT_ACC_P", "ALT_ACC_I", "ALT_CLIMB_MAX", "ALT_DESC_MAX", "ALT_CLIMB_ACC", "ALT_DEADBAND", "ALT_MAX", "ALT_EST_W", "BARO_IIR", "BARO_LPF_HZ", "ALT_GPS_VZ", "ALT_GPS_TAU", "ALT_GPS_VACC", "MOT_THST_EXPO"]);

@@ -67,7 +67,8 @@ FC_INLINE void quad(const float M[4][3], const float u[3], float tb, float idle,
   for (int i = 0; i < 4; i++) { m[i] = s * a[i] + ky * b[i]; mn = FM::fmn(mn, m[i]); mx = FM::fmx(mx, m[i]); }
   // airmode: dịch ga tổng để cả 4 motor nằm trong dải (ưu tiên giữ tư thế hơn giữ đúng ga)
   const float T = FM::clamp(Alt::thrustOf(tb, e), Lo - mn, Hi - mx);
-  for (int i = 0; i < 4; i++) o.mot[i] = FM::clamp(Alt::throttleOf(T + m[i], e), idle, tmax);
+  const float inv2e = e >= 1e-3f ? 0.5f / e : 0.0f;
+  for (int i = 0; i < 4; i++) o.mot[i] = FM::clamp(Alt::throttleOfInv(T + m[i], e, inv2e), idle, tmax);
 }
 
 }  // namespace Mix
