@@ -5,12 +5,13 @@
 #include "params.h"
 #include "crsf_params.h"
 #include "crsf_fm.h"
+#include "crsf_tlm.h"
 
 namespace Crsf {
 
 static HardwareSerial& port = Serial1;
 static constexpr uint8_t ADDR_FC = 0xC8;
-static constexpr uint8_t T_GPS = 0x02, T_BATT = 0x08, T_LINK = 0x14, T_RC = 0x16, T_ATT = 0x1E, T_MODE = 0x21;
+static constexpr uint8_t T_LINK = 0x14, T_RC = 0x16;
 
 static uint8_t buf[64];
 
@@ -118,75 +119,32 @@ void poll() {
   gRc.link = gRc.frames > 0 && (millis() - gRc.lastMs) < (uint32_t)PRM(FS_TIMEOUT);
 }
 
-// ---------- Telemetry ----------
-static void sendFrame(uint8_t type, const uint8_t* pl, uint8_t n) {
-  uint8_t f[64];
-  f[0] = ADDR_FC;
-  f[1] = n + 2;
-  f[2] = type;
-  memcpy(&f[3], pl, n);
-  f[3 + n] = crc8(&f[2], n + 1);
-  port.write(f, n + 4);
-}
-
-static void be16(uint8_t* p, int32_t v) { p[0] = v >> 8; p[1] = v; }
-static void be32(uint8_t* p, int32_t v) { p[0] = v >> 24; p[1] = v >> 16; p[2] = v >> 8; p[3] = v; }
-
+// ---------- Telemetry (khung dựng ở crsf_tlm.h) ----------
 void sendTelemetry() {
   if (!gRc.link) return;
-  static uint8_t slot = 0;
-  uint8_t pl[24];
-  switch (slot++ % 6) {
-    case 0: {  // pin: CRSF chỉ có điện áp (0,1 V); CRSF_CELL_V = 1 gửi điện áp trung bình mỗi cell (như report_cell_voltage của BF)
-      bool perCell = PRM(CRSF_CELL_V) > 0.5f && gBatt.cells > 0;
-      be16(pl, (int32_t)lroundf((perCell ? gBatt.cellV : gBatt.voltage) * 10));
-      be16(pl + 2, 0);
-      pl[4] = pl[5] = pl[6] = 0;
-      pl[7] = (uint8_t)gBatt.pct;
-      sendFrame(T_BATT, pl, 8);
-    } break;
-    case 1: {  // tư thế (rad * 10000)
-      be16(pl,     (int32_t)(gAtt.pitch * DEG_TO_RAD * 10000));
-      be16(pl + 2, (int32_t)(gAtt.roll  * DEG_TO_RAD * 10000));
-      float y = gAtt.yaw > 180 ? gAtt.yaw - 360 : gAtt.yaw;
-      be16(pl + 4, (int32_t)(y * DEG_TO_RAD * 10000));
-      sendFrame(T_ATT, pl, 6);
-    } break;
-    case 2: {  // chế độ bay
-      const char* m = gFc.failsafe ? "!FS!" :
-                      gFc.mode == MODE_ACRO ? "ACRO" : gFc.mode == MODE_ANGLE ? "ANGL" : gFc.mode == MODE_HORIZON ? "HOR" :
-                      (gFc.atState >= 1 && gFc.atState <= 3) ? "TUNE" :
-                      gFc.mode == MODE_POSHOLD ? "POSH" : gFc.mode == MODE_RTH ? "RTH" : gFc.mode == MODE_AUTO ? (gFc.afState == 4 || gFc.afState == 5 ? "LAND" : "AUTO") :
-                      gFc.mode == MODE_MISSION ? (gFc.navMode == 2 ? "ORBT" : gFc.navMode == 3 ? "CRUS" : gFc.navMode == 4 ? "FOLW" : "MISN") : "ALTH";
-      char s[24];
-      if (gFc.safetyAct == 2 && gFc.armed) m = "LAND";
-      // kèm khoảng cách + hướng về home (kiểu kim đồng hồ so với mũi), xen kẽ thời gian pin còn lại (CRSF_FM_INFO)
-      bool homeOk = (gFc.homeLat != 0 || gFc.homeLon != 0) && gGps.fix;
-      float rel = gFc.homeBrg + 180.0f - gAtt.yaw;                 // homeBrg: hướng từ home tới máy
-      CrsfFm::format(s, sizeof(s), m, gFc.headless, gFc.armed, (int)PRM(CRSF_FM_INFO), homeOk, gFc.homeDist, rel, gFc.battRemainS, millis());
-      sendFrame(T_MODE, (const uint8_t*)s, strlen(s) + 1);
-    } break;
-    case 3: {  // GPS
-      if (!gGps.ok) break;
-      be32(pl,     (int32_t)(gGps.lat * 1e7));
-      be32(pl + 4, (int32_t)(gGps.lon * 1e7));
-      be16(pl + 8, (int32_t)(gGps.speed * 3.6f * 10));
-      be16(pl + 10,(int32_t)(gGps.course * 100));
-      be16(pl + 12,(int32_t)(gGps.alt + 1000));
-      pl[14] = gGps.sats;
-      sendFrame(T_GPS, pl, 15);
-    } break;
-    case 4: {  // vario (cm/s)
-      be16(pl, (int32_t)constrain(gFc.vz * 100, -32000.0f, 32000.0f));
-      sendFrame(0x07, pl, 2);
-    } break;
-    case 5: {  // độ cao baro: dm + 10000 (bit 15 = 0); > 2276 m thì đơn vị m với bit 15 = 1
-      float a = gFc.altEst;
-      uint16_t v = a < 2276.0f ? (uint16_t)constrain(a * 10 + 10000, 0.0f, 32767.0f) : (uint16_t)(0x8000 | (uint16_t)constrain(a, 0.0f, 32767.0f));
-      be16(pl, v);
-      sendFrame(0x09, pl, 2);
-    } break;
+  static uint32_t slot = 0;
+  CrsfTlm::In in;
+  in.vbat = gBatt.voltage; in.cellV = gBatt.cellV; in.cells = gBatt.cells; in.pct = gBatt.pct; in.perCell = PRM(CRSF_CELL_V) > 0.5f;
+  in.rollDeg = gAtt.roll; in.pitchDeg = gAtt.pitch; in.yawDeg = gAtt.yaw;
+  in.gpsOk = gGps.ok; in.lat = gGps.lat; in.lon = gGps.lon; in.speedMs = gGps.speed; in.courseDeg = gGps.course; in.gpsAltM = gGps.alt; in.sats = gGps.sats;
+  in.vzMs = gFc.vz; in.altM = gFc.altEst;
+  char s[24];
+  if (CrsfTlm::SCHED[slot % 10] == CrsfTlm::K_MODE) {     // chuỗi chế độ: chỉ dựng khi tới lượt
+    const char* m = gFc.failsafe ? "!FS!" :
+                    gFc.mode == MODE_ACRO ? "ACRO" : gFc.mode == MODE_ANGLE ? "ANGL" : gFc.mode == MODE_HORIZON ? "HOR" :
+                    (gFc.atState >= 1 && gFc.atState <= 3) ? "TUNE" :
+                    gFc.mode == MODE_POSHOLD ? "POSH" : gFc.mode == MODE_RTH ? "RTH" : gFc.mode == MODE_AUTO ? (gFc.afState == 4 || gFc.afState == 5 ? "LAND" : "AUTO") :
+                    gFc.mode == MODE_MISSION ? (gFc.navMode == 2 ? "ORBT" : gFc.navMode == 3 ? "CRUS" : gFc.navMode == 4 ? "FOLW" : "MISN") : "ALTH";
+    if (gFc.safetyAct == 2 && gFc.armed) m = "LAND";
+    // kèm khoảng cách + hướng về home (kiểu kim đồng hồ so với mũi), xen kẽ thời gian pin còn lại (CRSF_FM_INFO)
+    bool homeOk = (gFc.homeLat != 0 || gFc.homeLon != 0) && gGps.fix;
+    float rel = gFc.homeBrg + 180.0f - gAtt.yaw;                 // homeBrg: hướng từ home tới máy
+    CrsfFm::format(s, sizeof(s), m, gFc.headless, gFc.armed, (int)PRM(CRSF_FM_INFO), homeOk, gFc.homeDist, rel, gFc.battRemainS, millis());
+    in.fm = s;
   }
+  uint8_t f[64];
+  int n = CrsfTlm::build(slot++, in, f);
+  if (n > 0 && port.availableForWrite() >= n) port.write(f, n);   // không chờ nếu bộ đệm UART đầy
 }
 
 } // namespace Crsf
