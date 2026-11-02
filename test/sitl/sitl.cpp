@@ -210,6 +210,7 @@ static double baroErr = 0;      // m, sai số baro
 static double accErrZ = 0;      // g, lệch accel trục z (rung làm sai ước lượng độ cao, như blackbox 14/10)
 // laser (MT-01P): 50 Hz, trễ 20 ms, nhiễu 1 cm, lắp cao 5 cm; mất mẫu khi nghiêng hơn rfDropDeg (sàn tối / bóng: tia xiên không về)
 static bool rfSim = false; static double rfDropDeg = 90, rfStick = 1.3;   // rfStick: thời gian giữ mỗi cú đánh lái (s)
+static double battCell = 12.4 / 3;  // V/cell (kịch bản pin cạn)
 static double baroDynK = 0;     // m/(m/s)²: baro báo thấp đi khi bay ngang (áp động / luồng gió quanh vỏ)
 struct Scn {
   const char* name; const char* desc; double T;
@@ -326,6 +327,32 @@ int main(int argc, char** argv) {
   S.push_back({"rf_long_gap", "Như rf_maneuver nhưng mỗi cú đánh lái 2,2 s: mất laser > 1,5 s -> baro -> laser có lại: độ cao không được trôi", 56, {0, 0, 0},
     S.back().script, S.back().check});
 
+  // 10) pin cạn khi đang giữ vị trí xa home (chưa gán công tắc RTH): FC phải tự RTH, chỉ leo tới RTH_BATT_ALT
+  //     (không leo 20 m khi pin yếu), về hạ gần home, tự DISARM
+  static double battLandRef[2] = {0, 0}, battDrift = 0; static bool battLandOn = false;
+  S.push_back({"batt_rth", "POSHOLD bay ra ~35 m trong gió 3 m/s -> pin tụt dần xuống dưới 3,3 V/cell -> phải tự RTH (leo tối đa RTH_BATT_ALT), hạ gần home", 170, {3, 1, 0},
+    [&](double t, Rc& rc) {
+      static int hold = 0; rc.arm = t > 4; rc.alt = t > 12; rc.thr = t < 5 ? 1000 : t < 12 ? (hold = pilotThr(3.0)) : hold;
+      rc.pos = t > 18; rc.pitch = (t > 22 && t < 30) ? 1850 : 1500;
+      battCell = t < 40 ? 3.95 : std::max(3.0, 3.95 - 0.02 * (t - 40));
+    },
+    [&](FILE* o) {
+      bool rthMsg = false; for (auto& m : msgs) if (m.find("RTH: bắt đầu") != std::string::npos) rthMsg = true;
+      fprintf(o, "  RTH tự động: %s; cao nhất %.1f m (RTH_ALT 20, RTH_BATT_ALT 10); hạ cách home %.2f m, DISARM lúc %.1f s; va chạm %.1f m/s%s\n",
+              rthMsg ? "có" : "KHÔNG", maxAlt, hypot(Q.p[0] - homeN, Q.p[1] - homeE), disarmAt, Q.crashV, Q.tipped ? ", LẬT" : "");
+      return rthMsg && maxAlt < 11.5 && disarmAt > 0 && hypot(Q.p[0] - homeN, Q.p[1] - homeE) < 2.5 && Q.crashV < 2.0 && !Q.tipped;
+    }});
+  // 11) pin nguy hiểm, BATT_FS_ACT = 2 (hạ tại chỗ), KHÔNG bật POSHOLD, gió 4 m/s: có GPS thì phải giữ vị trí khi hạ
+  S.push_back({"batt_land", "AltHold 3 m (không POSHOLD) trong gió 4 m/s -> pin nguy hiểm, hạ tại chỗ -> phải giữ vị trí GPS trong lúc hạ, không trôi theo gió", 70, {4, 0, 0},
+    [&](double t, Rc& rc) {
+      static int hold = 0; rc.arm = t > 4; rc.alt = t > 12; rc.thr = t < 5 ? 1000 : t < 12 ? (hold = pilotThr(3.0)) : hold;
+      battCell = t < 20 ? 3.95 : 3.2;
+    },
+    [&](FILE* o) {
+      fprintf(o, "  trôi từ lúc bắt đầu hạ khẩn tới khi chạm đất: %.2f m (gồm quãng phanh: máy đang bị gió đẩy ~5 m/s); DISARM lúc %.1f s; va chạm %.1f m/s%s\n", battDrift, disarmAt, Q.crashV, Q.tipped ? ", LẬT" : "");
+      return battLandOn && battDrift < 3.5 && disarmAt > 0 && Q.crashV < 2.0 && !Q.tipped;
+    }});
+
   if (argc < 2) { printf("Kịch bản:\n"); for (auto& s : S) printf("  %-16s %s\n", s.name, s.desc); return 0; }
   Scn* sc = nullptr; for (auto& s : S) if (!strcmp(s.name, argv[1])) sc = &s;
   if (!sc) { printf("không có kịch bản %s\n", argv[1]); return 2; }
@@ -340,6 +367,7 @@ int main(int argc, char** argv) {
   for (int i = 0; i < 6; i++) { P[PRM_MR1_CH + i * 4] = MR[i][1]; P[PRM_MR1_LO + i * 4] = MR[i][2]; P[PRM_MR1_HI + i * 4] = MR[i][3]; }
   P[PRM_MAG_DECL] = 0;
   if (!strcmp(sc->name, "stuck_ground")) P[PRM_LAND_DISARM] = 0;
+  if (!strcmp(sc->name, "batt_land")) P[PRM_BATT_FS_ACT] = 2;
   // SITL_P="TÊN=giá trị,TÊN=giá trị": đổi tham số để so sánh (vd SITL_P="GYRO_LPF_DYN=250,DTERM_LPF_DYN=140")
   if (const char* sp = getenv("SITL_P")) {
     std::string all(sp); size_t i = 0;
@@ -425,6 +453,7 @@ int main(int argc, char** argv) {
       gGps.speed = (float)hypot(h[4], h[5]);
       if (H.size() > 50) H.erase(H.begin(), H.begin() + 25);
     }
+    gBatt.cellV = (float)battCell; gBatt.voltage = (float)(battCell * 3); gBatt.crit = battCell < 3.3; gBatt.warn = battCell < 3.5;
     runReady();
     // ---- đo ----
     double ro, pi, ya; Q.euler(ro, pi, ya);
@@ -437,6 +466,8 @@ int main(int argc, char** argv) {
     if (!air && wasAir && t > 15) { landedAt = t; if (firstTouch < 0) firstTouch = t; }
     wasAir = air;
     maxAlt = std::max(maxAlt, altOf());
+    if (gFc.safetyAct == 2 && !battLandOn && !Q.ground) { battLandOn = true; battLandRef[0] = Q.p[0]; battLandRef[1] = Q.p[1]; }
+    if (battLandOn && !Q.ground) battDrift = std::max(battDrift, hypot(Q.p[0] - battLandRef[0], Q.p[1] - battLandRef[1]));
     if (!strcmp(sc->name, "angle_steps")) { if (t > 14 && t < 30) holdAlt.mx = holdAlt.n++ ? std::min(holdAlt.mx, altOf()) : altOf(); }
     else if (!strncmp(sc->name, "rf_", 3)) { if (fabs(t - 15) < dt / 2) rfRef = altOf(); if (t > 15 && t < 54) holdAlt.mx = std::max(holdAlt.mx, fabs(altOf() - rfRef)); }
     else if (!strcmp(sc->name, "stuck_ground")) { if (t > 34) holdAlt.mx = std::max(holdAlt.mx, altOf()); }

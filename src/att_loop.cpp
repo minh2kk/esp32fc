@@ -159,6 +159,7 @@ void attitudeLoop(void*) {
   static Safety::CrashDetector crashD; static Safety::MotorFail motF; static Safety::BattMonitor battM;
   static Safety::Fence fence; static Safety::YawSpin yawSpin;
   bool crashDisarm = false, autoRth = false, forceLand = false; uint32_t autoRthCoolMs = 0; float forceLandOvT = 0;
+  uint8_t autoWhy = 0;          // lý do RTH tự động: 1 pin nguy hiểm, 2 pin chỉ đủ bay về, 3 hàng rào, 4 hết mission
   float flowHome[2] = {0, 0}; bool flowHomeSet = false; float rthAltEff = 0;
   // Dẫn đường tự động (mission / orbit / cruise / follow) + headless
   static Mis::Plan misPlan; static Mis::Runner misRun; static Mis::Orbit orbit; static Mis::Cruise cruise; static Mis::Follow follow;
@@ -806,19 +807,22 @@ void attitudeLoop(void*) {
         int bact = (int)PRM(BATT_FS_ACT);
         if (battCrit && bact > 0) {
           autoRthCoolMs = millis() + 20000;
-          if (bact == 1 && canRth && homeDistNE > PRM(RTH_MIN_DIST)) { autoRth = true; msgPush(2, "PIN NGUY HIỂM (%.2f V/cell) — RTH", gBatt.cellV); }
+          if (bact == 1 && canRth && homeDistNE > PRM(RTH_MIN_DIST)) { autoRth = true; autoWhy = 1; msgPush(2, "PIN NGUY HIỂM (%.2f V/cell) — RTH", gBatt.cellV); }
           else { forceLand = true; msgPush(2, "PIN NGUY HIỂM (%.2f V/cell) — HẠ CÁNH", gBatt.cellV); }
         } else if (PRM(BATT_RTH_RES) > 0.5f && canRth && battM.remainS >= 0 && homeDistNE > PRM(RTH_MIN_DIST) * 2) {
-          float need = homeDistNE / fmaxf(PRM(RTH_SPEED), 1.0f) + fmaxf(altE.alt, 0.0f) / fmaxf(PRM(RTH_LAND_SPD), 0.2f) + 15.0f;
+          // thời gian cần: leo (tới độ cao RTH vì pin) + bay về + hạ + 15 s dự phòng
+          float rAlt = PRM(RTH_BATT_ALT) > 0.5f ? fminf(PRM(RTH_ALT), PRM(RTH_BATT_ALT)) : PRM(RTH_ALT);
+          float hUp = fmaxf(rAlt - altE.alt, 0.0f), hTop = fmaxf(altE.alt, rAlt);
+          float need = hUp / fmaxf(PRM(RTH_CLIMB_SPD), 0.5f) + homeDistNE / fmaxf(PRM(RTH_SPEED), 1.0f) + hTop / fmaxf(PRM(RTH_LAND_SPD), 0.2f) + 15.0f;
           if (battM.remainS < need * 1.2f) {
-            autoRth = true; autoRthCoolMs = millis() + 60000;
+            autoRth = true; autoWhy = 2; autoRthCoolMs = millis() + 60000;
             msgPush(2, "Pin chỉ còn ~%.0f s, bay về cần ~%.0f s — RTH", battM.remainS, need);
           }
         }
         Safety::FenceConfig fc; fc.radius = PRM(FENCE_RADIUS); fc.alt = PRM(FENCE_ALT);
         if (fence.update(fc, homeDistNE, hasHome && navE.valid, altE.alt) && PRM(FENCE_ACT) > 0.5f) {
           autoRthCoolMs = millis() + 20000;
-          if (PRM(FENCE_ACT) < 1.5f && canRth) { autoRth = true; msgPush(2, "Vượt hàng rào (%s) — RTH", fence.why == 1 ? "bán kính" : "độ cao"); }
+          if (PRM(FENCE_ACT) < 1.5f && canRth) { autoRth = true; autoWhy = 3; msgPush(2, "Vượt hàng rào (%s) — RTH", fence.why == 1 ? "bán kính" : "độ cao"); }
           else { forceLand = true; msgPush(2, "Vượt hàng rào (%s) — HẠ CÁNH", fence.why == 1 ? "bán kính" : "độ cao"); }
         } else if (fence.why && millis() > autoRthCoolMs) { autoRthCoolMs = millis() + 10000; msgPush(1, "Vượt hàng rào ảo (%s)", fence.why == 1 ? "bán kính" : "độ cao"); }
       }
@@ -852,6 +856,9 @@ void attitudeLoop(void*) {
         // Độ cao bay về: cố định, hoặc theo khoảng cách (gần thì không cần leo cao) — tính một lần lúc bắt đầu
         rthAltEff = PRM(RTH_ALT_MODE) > 0.5f ? constrain(homeDistNE * PRM(RTH_ALT_K), PRM(RTH_ALT_MIN), PRM(RTH_ALT)) : PRM(RTH_ALT);
         if (!gpsHome) rthAltEff = fminf(rthAltEff, fmaxf(altE.alt, 1.5f));           // về bằng flow: không leo
+        // RTH vì pin: leo cao tốn điện nhất đúng lúc pin yếu nhất -> chỉ leo tới RTH_BATT_ALT (đang cao hơn thì giữ)
+        bool battRth = autoRth && (autoWhy == 1 || autoWhy == 2) && !wantRth && !fsRth;
+        if (battRth && PRM(RTH_BATT_ALT) > 0.5f) rthAltEff = fminf(rthAltEff, PRM(RTH_BATT_ALT));
         Nav::RthConfig rc;
         rc.alt = rthAltEff; rc.minDist = PRM(RTH_MIN_DIST);
         rth.start(rc, navE.pos, altE.alt, homeNE);
@@ -885,14 +892,16 @@ void attitudeLoop(void*) {
     // Cho phép khi: công tắc POSHOLD (hoặc failsafe đang hạ), đã cất cánh, AltHold đang chạy,
     // và GPS + la bàn + baro + ước lượng đều đạt liên tục >= 2 s.
     bool afNav = af.state == AutoFly::AF_CLIMB || af.state == AutoFly::AF_HOLD || af.state == AutoFly::AF_LAND;   // AUTO: giữ vị trí nếu có GPS/flow
-    bool posAllowed = gFc.armed && airborne && hold.active && navReadyStable && !navBanned && (wantPos || fsLanding || rth.active() || afNav);
+    // Hạ khẩn (pin nguy hiểm gần home / không RTH được, motor hỏng, hàng rào): có GPS thì giữ vị trí trong lúc hạ,
+    // không để gió đẩy trôi. Phi công vẫn gạt cần để dời điểm hạ như POSHOLD.
+    bool posAllowed = gFc.armed && airborne && hold.active && navReadyStable && !navBanned && (wantPos || fsLanding || rth.active() || afNav || emergLand);
     if (posAllowed && !navC.active) {
       Nav::CtrlConfig ncc; loadNavConfig(ncc);
       navC.engage(ncc, navE.pos, navE.vel);
-      if (!rth.active()) msgPush(0, fsLanding ? "FAILSAFE: giữ vị trí trong khi hạ" : "POSHOLD: giữ vị trí");
+      if (!rth.active()) msgPush(0, fsLanding ? "FAILSAFE: giữ vị trí trong khi hạ" : (emergLand && !wantPos) ? "HẠ KHẨN: giữ vị trí GPS trong khi hạ" : "POSHOLD: giữ vị trí");
     } else if (!posAllowed && navC.active) {
       navC.disengage();
-      if (gFc.armed && (wantPos || fsLanding))
+      if (gFc.armed && (wantPos || fsLanding || emergLand))
         msgPush(2, "POSHOLD tắt: %s — chuyển sang ANGLE + ALTHOLD, hãy điều khiển bằng tay",
                 !magGood ? "la bàn không đạt" : !gpsGood ? "GPS không đạt" : !navE.valid ? "mất ước lượng vị trí" : "điều kiện không đạt");
     }
@@ -971,7 +980,7 @@ void attitudeLoop(void*) {
                 int end = (int)PRM(MIS_END);
                 msgPush(0, "MISSION: xong %u điểm — %s", misPlan.n, end == 1 ? "RTH" : end == 2 ? "hạ cánh" : "treo tại chỗ");
                 navC.holdHere(navE.pos);
-                if (end == 1) autoRth = true; else if (end == 2) misLand = true;
+                if (end == 1) { autoRth = true; autoWhy = 4; } else if (end == 2) misLand = true;
               }
             }
             misLand = misLand || misRun.state == 2;

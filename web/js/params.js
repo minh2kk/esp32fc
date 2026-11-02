@@ -68,7 +68,7 @@ function buildParamForms() {
     "NAV_MIN_SATS", "NAV_MAX_HACC", "GPS_DELAY_MS", "NAV_EST_POS_W", "NAV_EST_VEL_W", "NAV_GLITCH_M"]);
   $("#ledParams").innerHTML = paramRows(["LED_PIN", "LED_COUNT", "LED_BRIGHT", "LED_MODE", "LED_FX", "LED_FX_SPD", "LED_MAX_MA"]);
   $("#rfParams").innerHTML = paramRows(["RF_ENABLE", "RF_MAX", "RF_HOLD_ALT", "RF_W", "RF_TILT_MAX", "FLOW_ENABLE", "FLOW_QMIN", "FLOW_IGN_ST", "FLOW_MAX_ALT", "FLOW_VEL_W", "FLOW_DELAY_MS", "FLOW_MXX", "FLOW_MXY", "FLOW_MYX", "FLOW_MYY", "FLOW_CAL_UNIT", "MTF_BAUD", "MTF_HB"]);
-  $("#rthParams").innerHTML = paramRows(["RTH_ALT", "RTH_CLIMB_SPD", "RTH_CLIMB_FIRST", "RTH_SPEED", "RTH_MIN_DIST", "RTH_LOIT_T", "RTH_LAND_SPD", "RTH_LAND_SLOW", "RTH_SLOW_ALT", "RTH_YAW", "RTH_ABORT_M"]);
+  $("#rthParams").innerHTML = paramRows(["RTH_ALT", "RTH_BATT_ALT", "RTH_CLIMB_SPD", "RTH_CLIMB_FIRST", "RTH_SPEED", "RTH_MIN_DIST", "RTH_LOIT_T", "RTH_LAND_SPD", "RTH_LAND_SLOW", "RTH_SLOW_ALT", "RTH_YAW", "RTH_ABORT_M"]);
   $("#dynParams").innerHTML = paramRows(["DYN_NOTCH_CNT", "DYN_NOTCH_Q", "DYN_NOTCH_MIN", "DYN_NOTCH_MAX"]);
   $("#thrnParams").innerHTML = paramRows(["THR_NOTCH", "THR_NOTCH_Q", "THR_LIN_PID", "MIX_YAW_MIN", "TC_LEARN", "GYRO_TC_X", "GYRO_TC_Y", "GYRO_TC_Z", "BARO_TC", "AHRS_GPS_ACC"]);
   $("#sfParams").innerHTML = paramRows(["CRASH_DISARM", "CRASH_G", "YAW_SPIN_THR", "MOT_FAIL_ACT", "BATT_FS_ACT", "BATT_RTH_RES", "FENCE_RADIUS", "FENCE_ALT", "FENCE_ACT", "BEEP_EN", "BEEP_PIN"]);

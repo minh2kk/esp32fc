@@ -272,6 +272,7 @@
   X(FOLLOW_ALT,    5,      2, 50,    "Mission", 0, "Follow-me: độ cao (m so với home)") \
   X(RTH_ALT_MODE,  0,      0, 1,     "RTH",     0, "Độ cao bay về: 0 = cố định RTH_ALT, 1 = theo khoảng cách (RTH_ALT_K × m, kẹp RTH_ALT_MIN..RTH_ALT)") \
   X(RTH_ALT_K,     0.3,    0.05, 2,  "RTH",     0, "Độ cao bay về theo khoảng cách (m độ cao mỗi m khoảng cách)") \
+  X(RTH_BATT_ALT,  10,     0, 100,   "RTH",     0, "RTH vì pin yếu: chỉ leo tới độ cao này (m), đang cao hơn thì giữ; 0 = leo như RTH thường") \
   X(RTH_ALT_MIN,   8,      2, 100,   "RTH",     0, "Độ cao bay về tối thiểu khi RTH_ALT_MODE = 1 (m)") \
   /* ---- Kết nối ---- */ \
   X(MAV_ENABLE,    1,      0, 1,     "System",  0, "MAVLink qua WiFi UDP 14550 (QGroundControl / Mission Planner)") \
