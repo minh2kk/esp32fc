@@ -511,6 +511,10 @@ Kiểm chứng: `test/mav_check.py` (pymavlink giải mã đúng 19 loại gói 
 - **Chỉnh PID / rates từ Pocket** (`CRSF_PARAMS`): FC trả lời giao thức "device parameters" của CRSF — thư mục PID (Roll/Pitch/Yaw P-I-D, TPA, Angle P), Rates (rate, expo, góc tối đa), dòng pin, trạng thái và nút Save (chỉ khi DISARM). Mở bằng script ExpressLRS/Device trên EdgeTX.
 - **Telemetry thêm**: vario (0x07) và độ cao baro (0x09) — Pocket có thể báo âm thanh lên/xuống; tên chế độ MISN / ORBT / CRUS / FOLW / LAND, thêm "H" khi headless.
 
+- **Telemetry về tay mở rộng** (02/11/2026):
+  - `CRSF_CELL_V` (mặc định 1): `RxBt` là điện áp trung bình mỗi cell (3,3–4,2 V) thay vì cả pin, cách đặt cảnh báo giống nhau với mọi loại pin. CRSF chỉ có độ phân giải 0,1 V. Muốn mịn hơn thì đặt 0 (gửi cả pin) và tạo cảm biến tính toán `RxBt ÷ số cell` trên EdgeTX.
+  - `CRSF_FM_INFO` (mặc định 2): chuỗi `FM` kèm khoảng cách và hướng về home theo kiểu kim đồng hồ so với mũi máy. Ví dụ `POSH 57m@4`: home cách 57 m, ở hướng 4 giờ; `@12` là thẳng trước mặt, `@6` là sau lưng; > 1 km thì ghi `1.2k`. Chế độ 2 xen kẽ mỗi 2,5 s với thời gian bay còn lại tới `BATT_CRIT`, ví dụ `POSH 3:20`. Chuỗi ≤ 14 ký tự (giới hạn của EdgeTX); chưa ARM thì chỉ có tên chế độ + `*`. Bộ định dạng ở `src/crsf_fm.h`, kiểm bằng `test/crsf_fm_test.cpp`.
+
 ### Sơ đồ motor (Thiết lập → Động cơ & ESC)
 
 Trình hướng dẫn quay lần lượt từng **cổng** ESC (đã tháo cánh), bạn bấm vị trí motor đang quay và cho biết chiều quay. FC lưu `MOT_MAP1..4` (vị trí M1–M4 lấy từ cổng nào) — không cần hàn lại. Cả 4 motor đều ngược chiều → đặt `MOT_YAW_REV` = 1 (kiểu props-out). Chỉ vài motor sai chiều → đổi 2 dây motor đó hoặc đảo trong BLHeli/Bluejay.

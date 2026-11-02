@@ -4,6 +4,7 @@
 #include "state.h"
 #include "params.h"
 #include "crsf_params.h"
+#include "crsf_fm.h"
 
 namespace Crsf {
 
@@ -136,8 +137,9 @@ void sendTelemetry() {
   static uint8_t slot = 0;
   uint8_t pl[24];
   switch (slot++ % 6) {
-    case 0: {  // pin
-      be16(pl, (int32_t)(gBatt.voltage * 10));
+    case 0: {  // pin: CRSF chỉ có điện áp (0,1 V); CRSF_CELL_V = 1 gửi điện áp trung bình mỗi cell (như report_cell_voltage của BF)
+      bool perCell = PRM(CRSF_CELL_V) > 0.5f && gBatt.cells > 0;
+      be16(pl, (int32_t)lroundf((perCell ? gBatt.cellV : gBatt.voltage) * 10));
       be16(pl + 2, 0);
       pl[4] = pl[5] = pl[6] = 0;
       pl[7] = (uint8_t)gBatt.pct;
@@ -156,9 +158,12 @@ void sendTelemetry() {
                       (gFc.atState >= 1 && gFc.atState <= 3) ? "TUNE" :
                       gFc.mode == MODE_POSHOLD ? "POSH" : gFc.mode == MODE_RTH ? "RTH" : gFc.mode == MODE_AUTO ? (gFc.afState == 4 || gFc.afState == 5 ? "LAND" : "AUTO") :
                       gFc.mode == MODE_MISSION ? (gFc.navMode == 2 ? "ORBT" : gFc.navMode == 3 ? "CRUS" : gFc.navMode == 4 ? "FOLW" : "MISN") : "ALTH";
-      char s[12];
+      char s[24];
       if (gFc.safetyAct == 2 && gFc.armed) m = "LAND";
-      snprintf(s, sizeof(s), "%s%s%s", m, gFc.headless && gFc.armed ? "H" : "", gFc.armed ? "" : "*");
+      // kèm khoảng cách + hướng về home (kiểu kim đồng hồ so với mũi), xen kẽ thời gian pin còn lại (CRSF_FM_INFO)
+      bool homeOk = (gFc.homeLat != 0 || gFc.homeLon != 0) && gGps.fix;
+      float rel = gFc.homeBrg + 180.0f - gAtt.yaw;                 // homeBrg: hướng từ home tới máy
+      CrsfFm::format(s, sizeof(s), m, gFc.headless, gFc.armed, (int)PRM(CRSF_FM_INFO), homeOk, gFc.homeDist, rel, gFc.battRemainS, millis());
       sendFrame(T_MODE, (const uint8_t*)s, strlen(s) + 1);
     } break;
     case 3: {  // GPS

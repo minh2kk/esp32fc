@@ -72,7 +72,7 @@ function buildParamForms() {
   $("#dynParams").innerHTML = paramRows(["DYN_NOTCH_CNT", "DYN_NOTCH_Q", "DYN_NOTCH_MIN", "DYN_NOTCH_MAX"]);
   $("#thrnParams").innerHTML = paramRows(["THR_NOTCH", "THR_NOTCH_Q", "THR_LIN_PID", "MIX_YAW_MIN", "TC_LEARN", "GYRO_TC_X", "GYRO_TC_Y", "GYRO_TC_Z", "BARO_TC", "AHRS_GPS_ACC"]);
   $("#sfParams").innerHTML = paramRows(["CRASH_DISARM", "CRASH_G", "YAW_SPIN_THR", "MOT_FAIL_ACT", "BATT_FS_ACT", "BATT_RTH_RES", "FENCE_RADIUS", "FENCE_ALT", "FENCE_ACT", "BEEP_EN", "BEEP_PIN"]);
-  $("#misParams").innerHTML = paramRows(["WP_RADIUS", "WP_SPEED", "MIS_END", "ORBIT_RADIUS", "ORBIT_SPEED", "CRUISE_SPD", "FOLLOW_DIST", "FOLLOW_ALT", "RTH_ALT_MODE", "RTH_ALT_K", "RTH_ALT_MIN", "MAV_ENABLE", "MAV_RATE", "CRSF_PARAMS"]);
+  $("#misParams").innerHTML = paramRows(["WP_RADIUS", "WP_SPEED", "MIS_END", "ORBIT_RADIUS", "ORBIT_SPEED", "CRUISE_SPD", "FOLLOW_DIST", "FOLLOW_ALT", "RTH_ALT_MODE", "RTH_ALT_K", "RTH_ALT_MIN", "MAV_ENABLE", "MAV_RATE", "CRSF_PARAMS", "CRSF_CELL_V", "CRSF_FM_INFO"]);
   $("#afParams").innerHTML = paramRows(["TKOF_ALT", "TKOF_SPD", "TKOF_SPOOL", "LAND_SPD", "LAND_SLOW", "LAND_SLOW_ALT", "LAND_FIN_SPD", "LAND_FIN_ALT", "ALT_HOVER"]);
   $("#atParams").innerHTML = paramRows(["AT_AGGR", "AT_RATE", "AT_FF", "AT_DMAX"]);
   $("#bbParams").innerHTML = paramRows(["BB_RATE", "BB_SAVE"]) + `<div class="row" style="margin-top:8px"><button class="btn pri" data-act="write">Ghi</button><button class="btn" data-act="save">Lưu flash</button></div>`;

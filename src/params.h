@@ -277,6 +277,8 @@
   /* ---- Kết nối ---- */ \
   X(MAV_ENABLE,    1,      0, 1,     "System",  0, "MAVLink qua WiFi UDP 14550 (QGroundControl / Mission Planner)") \
   X(MAV_RATE,      10,     1, 25,    "System",  0, "Tần số gửi tư thế MAVLink (Hz)") \
+  X(CRSF_CELL_V,   1,      0, 1,     "System",  0, "Telemetry pin về tay điều khiển: 0 = điện áp cả pin, 1 = điện áp trung bình mỗi cell (RxBt ~3,7–4,2 V)") \
+  X(CRSF_FM_INFO,  2,      0, 2,     "System",  0, "Chuỗi chế độ bay (FM) gửi về tay: 0 chỉ chế độ, 1 + khoảng cách / hướng về home, 2 + xen kẽ thời gian pin còn lại") \
   X(CRSF_PARAMS,   1,      0, 1,     "System",  0, "Cho chỉnh PID/rates từ tay điều khiển (CRSF device parameters)") \
   X(MOT_MAP1,      1,      1, 4,     "Motor",   0, "Vị trí trước-trái (M1) lấy từ cổng ESC số") \
   X(MOT_MAP2,      2,      1, 4,     "Motor",   0, "Vị trí trước-phải (M2) lấy từ cổng ESC số") \
