@@ -32,7 +32,7 @@ void IRAM_ATTR imuIsr() {
 // Giảm mẫu cho notch động (768 byte ở DRAM, không chiếm stack task; phạm vi file: không có kiểm tra khởi tạo mỗi vòng)
 static DynNotch::Decim2 dynDecim;
 
-static FC_HOT void loadRateConfig(Pid::RateConfig& c) {
+FC_HOT void loadRateConfig(Pid::RateConfig& c) {
   c.ax[0] = {PRM(RATE_RLL_P), PRM(RATE_RLL_I), PRM(RATE_RLL_D), PRM(RATE_RLL_DMIN), PRM(RATE_RLL_F)};
   c.ax[1] = {PRM(RATE_PIT_P), PRM(RATE_PIT_I), PRM(RATE_PIT_D), PRM(RATE_PIT_DMIN), PRM(RATE_PIT_F)};
   c.ax[2] = {PRM(RATE_YAW_P), PRM(RATE_YAW_I), PRM(RATE_YAW_D), 0.0f,               PRM(RATE_YAW_F)};
@@ -46,6 +46,23 @@ static FC_HOT void loadRateConfig(Pid::RateConfig& c) {
   c.fs = (float)odrHz;
 }
 
+
+// Mixer dùng chung: vòng rate (core 1) và bộ điều khiển dự phòng của core 0 khi core 1 treo
+FC_HOT void mixCtrl(const Ctrl& c, const float out[3], Mix::Out& mo, float motorOut[4], float& comp) {
+  float idle = PRM(MOT_IDLE), tmax = PRM(MOT_MAX);
+  comp = c.armed ? constrain(c.comp, 0.85f, 1.3f) : 1.0f;   // bù điện áp: cùng lệnh -> cùng lực đẩy
+  const float ysg = PRM(MOT_YAW_REV) > 0.5f ? -1.0f : 1.0f;
+  // Tuyến tính hóa lực đẩy cho PID: lực đẩy ~ ga^2 nên cùng một lệnh PID ở ga thấp tạo mô-men nhỏ hơn ở ga cao.
+  // Lệnh PID được hiểu là lực đẩy với độ dốc tại ga treo: độ nhạy như nhau ở mọi mức ga (giống thrust_linear BF).
+  float e = PRM(MOT_THST_EXPO), sh = 1.0f;
+  if (PRM(THR_LIN_PID) > 0.5f && e > 0.02f) sh = (1.0f - e) + 2.0f * e * constrain(c.hover, 0.15f, 0.8f);
+  else e = 0;                                   // e = 0: miền lực đẩy trùng miền ga (như mixer tuyến tính)
+  const float ym[4][3] = { {MIX[0][0], MIX[0][1], MIX[0][2] * ysg}, {MIX[1][0], MIX[1][1], MIX[1][2] * ysg},
+                           {MIX[2][0], MIX[2][1], MIX[2][2] * ysg}, {MIX[3][0], MIX[3][1], MIX[3][2] * ysg} };
+  const float uc[3] = { out[0] * comp, out[1] * comp, out[2] * comp };
+  Mix::quad(ym, uc, c.throttle * comp, idle, tmax, e, sh, PRM(MIX_YAW_MIN), mo);
+  for (int i = 0; i < 4; i++) motorOut[i] = c.raw ? constrain(c.throttle, idle, tmax) : mo.mot[i];
+}
 
 //  CORE 1 — vòng rate
 // ==================================================================
@@ -84,11 +101,17 @@ FC_HOT void rateLoop(void*) {
   uint32_t gyroClipMs = 0, gyroClipWarn = 0, gyroClipN0 = 0, accClipMs = 0;
   Vec3 accLog; uint8_t accLogN = 0;   // accel cho blackbox: trung bình các mẫu giữa 2 khung log (chống chồng phổ khi log 1/N mẫu)
   uint32_t staleSinceMs = 0;
+  // Ước lượng nghiêng + vận tốc đứng DỰ PHÒNG trên core 1 (dùng khi core 0 không phản hồi): be = hướng lực riêng
+  // (khung thân FRD, chuẩn hóa; nằm ngang = (0, 0, -1)), quay theo gyro và kéo dần về accel. ~30 phép nhân / vòng.
+  float be[3] = {0, 0, -1}, bkVz = 0, bkB = 0, bkI = 0, bkLandT = 0, bkAF = 0, bkProbe = 0; uint32_t bkTexp = 0; bool bkKilled = false, bkImpact = false;
   int16_t a16[3], g16[3], t16;
   loadRateConfig(cfg);
 
   for (;;) {
     ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(2));   // timeout 2 ms nếu INT1 không hoạt động
+    // Core 0 đã tiếp quản động cơ (vòng này từng bị treo): không đụng SPI / motor nữa cho tới khi DISARM
+    if (core0Owns) { lastIsr = isrCount; lastUs = nowUs(); continue; }
+    if ((cfgCounter & 63) == 0) wdtFeed(0);       // bộ giám sát phần cứng: vòng rate còn sống
     uint32_t t0 = nowUs();
     nowMs = (uint32_t)(esp_timer_get_time() / 1000);
     // dt = số mẫu IMU thật đã qua × chu kỳ mẫu (IMU lấy mẫu đúng nhịp; thời điểm task thức dậy thì rung ±vài chục µs
@@ -209,6 +232,29 @@ FC_HOT void rateLoop(void*) {
     }
     gImu.gyro = gf; gImu.acc = accF;
 
+    // ---- Ước lượng dự phòng (xem khai báo be[]) ----
+    {
+      const float D2R = 0.017453293f;
+      const float wx = gf.x * D2R, wy = -gf.y * D2R, wz = -gf.z * D2R;               // FRD rad/s
+      float cx = wy * be[2] - wz * be[1], cy = wz * be[0] - wx * be[2], cz = wx * be[1] - wy * be[0];
+      be[0] -= cx * dt; be[1] -= cy * dt; be[2] -= cz * dt;                          // vector cố định thế giới: de/dt = −ω × e
+      const float f[3] = { accF.x, -accF.y, -accF.z };                               // lực riêng, FRD (g)
+      float fn2 = f[0] * f[0] + f[1] * f[1] + f[2] * f[2];
+      float sF = f[0] * be[0] + f[1] * be[1] + f[2] * be[2];                         // lực riêng dọc phương thẳng đứng (g)
+      if (fn2 > 0.49f && fn2 < 1.69f) {                                              // 0,7–1,3 g: tin accel
+        float k = FM::fmn(2.0f * dt, 0.05f), r = FM::rsqrt(fn2);
+        for (int i = 0; i < 3; i++) be[i] += k * (f[i] * r - be[i]);
+      }
+      float r = FM::rsqrt(be[0] * be[0] + be[1] * be[1] + be[2] * be[2]);
+      for (auto& x : be) x *= r;
+      // vận tốc đứng (+ lên): tích phân accel. Khi core 0 còn sống thì bám vận tốc đứng của nó (đã trộn baro) và học
+      // luôn sai lệch accel bkB; khi core 0 treo thì chỉ tích phân (đã trừ sai lệch) — không có rò làm vận tốc hạ trôi dần.
+      float aUp = (sF - 1.0f) * 9.80665f - bkB;
+      bkVz += aUp * dt;
+      bkAF += (aUp - bkAF) * FM::fmn(dt * 31.4f, 1.0f);                            // gia tốc đứng lọc 5 Hz
+      if (!staleSinceMs) { float ev = gFc.vz - bkVz; bkVz += 2.0f * ev * dt; bkB = FM::clamp(bkB - 0.5f * ev * dt, -2.0f, 2.0f); }
+    }
+
     // ---- Gửi mẫu cho core 0 (AHRS) ----
     portENTER_CRITICAL(&shareMux);
     share.gSum.x += g.x; share.gSum.y += g.y; share.gSum.z += g.z;
@@ -222,15 +268,49 @@ FC_HOT void rateLoop(void*) {
     c = ctrl;
     portEXIT_CRITICAL(&ctrlMux);
 
-    // Watchdog: core 0 treo khi đang bay -> rate 0, ga hạ cánh, hết giờ thì tắt
+    // Watchdog: core 0 (AHRS, độ cao, GPS, chế độ bay) không gửi lệnh quá 100 ms khi đang bay. Trước đây: rate 0 + ga
+    // FS_THR, sau FS_LAND_TIME thì TẮT motor bất kể độ cao. Bây giờ core 1 tự lo: tự cân bằng theo ước lượng dự phòng,
+    // hạ 0,6 m/s quanh ga treo đã học, chỉ tắt motor khi PHÁT HIỆN CHẠM ĐẤT (ga đã hạ hết mức mà máy không rơi nữa,
+    // không xoay) hoặc quá FS_DESC_MAXT. Core 0 chạy lại thì trả quyền ngay.
     bool killed = false;
+    if (!c.armed) bkKilled = false;
     if (c.armed && nowMs - c.ms > 100) {
-      if (!staleSinceMs) { staleSinceMs = nowMs; msgPush(2, "CORE 0 không phản hồi — hạ cánh khẩn cấp"); }
-      c.rateSp[0] = c.rateSp[1] = c.rateSp[2] = 0;
-      c.throttle = min(c.throttle, PRM(FS_THR));
-      c.pidOn = true;
-      if (nowMs - staleSinceMs > (uint32_t)(PRM(FS_LAND_TIME) * 1000)) killed = true;
-    } else staleSinceMs = 0;
+      if (!staleSinceMs) { staleSinceMs = nowMs; bkLandT = 0; bkI = 0; bkImpact = false; bkProbe = 0;
+        float h = gFc.rfOk ? gFc.rfAgl : FM::fmx(gFc.altEst, 0.0f);                // độ cao lúc core 0 còn sống
+        bkTexp = (uint32_t)(FM::clamp(h / 0.6f + 2.0f, 3.0f, 150.0f) * 1000.0f);   // thời gian dự kiến tới đất
+        msgPush(2, "CORE 0 không phản hồi — core 1 tự cân bằng và hạ cánh"); }
+      if ((cfgCounter & 63) == 0) wdtFeed(1);       // core 1 đang thay core 0 giữ máy: bộ giám sát không khởi động lại
+      const float kp = 4.0f * 57.29578f;            // tự cân bằng: 4 /s (độ/s trên độ nghiêng)
+      c.rateSp[0] = FM::clamp(kp * be[1], -150.0f, 150.0f);
+      c.rateSp[1] = FM::clamp(-kp * be[0], -150.0f, 150.0f);
+      c.rateSp[2] = 0;
+      float ex = PRM(MOT_THST_EXPO), hov = FM::clamp(c.hover > 0.05f ? c.hover : PRM(ALT_HOVER), 0.15f, 0.8f);
+      // Va chạm đất: accel thô > 4 g khi đang hạ. Cú va thường làm accel bão hòa (±32 g) nên tích phân mất phần giảm tốc
+      // -> vận tốc ước lượng kẹt ở −0,6 dù máy đã nằm yên. Đặt lại vận tốc = 0 (chỉ MỘT lần: rung lớn báo nhầm thì sai
+      // tối đa 0,6 m/s, không cộng dồn).
+      if (!bkImpact && bkVz < -0.3f && (aRaw.x * aRaw.x + aRaw.y * aRaw.y + aRaw.z * aRaw.z) > 16.0f) { bkImpact = true; bkVz = 0; }
+      // bám vận tốc đứng −0,6 m/s (PI). Nằm trên đất: vận tốc đo = 0 mà lệnh đòi hạ -> phần I kéo ga xuống tới đáy
+      float ev = -0.6f - bkVz;
+      bkI = FM::clamp(bkI + 4.0f * ev * dt, -2.9f, 2.9f);
+      // Quá thời gian dự kiến tới đất: hạ dần ga thêm (thăm dò). Còn trên không thì máy rơi nhanh hơn -> gia tốc đo
+      // âm rõ -> bỏ thăm dò, chờ thêm 2 s. Nằm trên đất thì gia tốc đo vẫn = 0 dù ga giảm -> nhận ra chạm đất.
+      if (nowMs - staleSinceMs > bkTexp) {
+        bkProbe = FM::fmx(bkProbe - 0.6f * dt, -2.9f);
+        if (bkAF < -0.8f) { bkProbe = 0; bkTexp = nowMs - staleSinceMs + 2000; }
+      }
+      float da = FM::clamp(2.0f * ev + bkI + bkProbe, -2.9f, 2.9f);                // m/s²
+      float T = Alt::thrustOf(hov, ex) * (1.0f + da * (1.0f / 9.80665f)) / FM::fmx(-be[2], 0.7f);
+      c.throttle = Alt::throttleOf(T, ex);
+      c.pidOn = true; c.resetI = false; c.raw = false;
+      // chạm đất: ga đã hạ hết mức (máy vẫn không rơi nhanh hơn) + không xoay, liên tục 1 s
+      float gm = FM::fabs_(gf.x) + FM::fabs_(gf.y) + FM::fabs_(gf.z);
+      bool still = da < -2.8f || (da < -1.5f && FM::fabs_(bkAF) < 0.3f);         // đòi hạ mạnh mà không hề tăng tốc xuống
+      bkLandT = (still && gm < 40.0f) ? bkLandT + dt : 0;
+      if (bkLandT > 1.0f && !bkKilled) { bkKilled = true; msgPush(2, "Core 1: chạm đất — tắt động cơ (core 0 vẫn chưa phản hồi)"); }
+      if (nowMs - staleSinceMs > (uint32_t)(PRM(FS_DESC_MAXT) * 1000)) bkKilled = true;
+      gFc.c1Backup = true;
+    } else { staleSinceMs = 0; gFc.c1Backup = false; }
+    if (bkKilled) killed = true;
 
     uint32_t c2 = esp_cpu_get_cycle_count();
     // ---- Rate PID ----
@@ -250,23 +330,10 @@ FC_HOT void rateLoop(void*) {
     if (!c.pidOn) out[0] = out[1] = out[2] = 0;    // chưa cất cánh + ga thấp: không giật trên mặt đất
 
     // ---- Mixer (airmode, ưu tiên roll/pitch, tính trong miền lực đẩy — src/mixer.h) ----
-    float idle = PRM(MOT_IDLE), tmax = PRM(MOT_MAX);
-    float comp = c.armed ? constrain(c.comp, 0.85f, 1.3f) : 1.0f;   // bù điện áp: cùng lệnh -> cùng lực đẩy
-    const float ysg = PRM(MOT_YAW_REV) > 0.5f ? -1.0f : 1.0f;
-    // Tuyến tính hóa lực đẩy cho PID: lực đẩy ~ ga^2 nên cùng một lệnh PID ở ga thấp tạo mô-men nhỏ hơn ở ga cao.
-    // Lệnh PID được hiểu là lực đẩy với độ dốc tại ga treo: độ nhạy như nhau ở mọi mức ga (giống thrust_linear BF).
-    float e = PRM(MOT_THST_EXPO), sh = 1.0f;
-    if (PRM(THR_LIN_PID) > 0.5f && e > 0.02f) sh = (1.0f - e) + 2.0f * e * constrain(c.hover, 0.15f, 0.8f);
-    else e = 0;                                   // e = 0: miền lực đẩy trùng miền ga (như mixer tuyến tính)
-    const float ym[4][3] = { {MIX[0][0], MIX[0][1], MIX[0][2] * ysg}, {MIX[1][0], MIX[1][1], MIX[1][2] * ysg},
-                             {MIX[2][0], MIX[2][1], MIX[2][2] * ysg}, {MIX[3][0], MIX[3][1], MIX[3][2] * ysg} };
-    const float uc[3] = { out[0] * comp, out[1] * comp, out[2] * comp };
-    Mix::Out mo;
-    Mix::quad(ym, uc, c.throttle * comp, idle, tmax, e, sh, PRM(MIX_YAW_MIN), mo);
+    Mix::Out mo; float motorOut[4], comp;
+    mixCtrl(c, out, mo, motorOut, comp);
     satMask = c.pidOn ? mo.sat : 0;
     saturated = satMask != 0;
-    float motorOut[4] = { mo.mot[0], mo.mot[1], mo.mot[2], mo.mot[3] };
-    if (c.raw) for (int i = 0; i < 4; i++) motorOut[i] = constrain(c.throttle, idle, tmax);
     motAvg += ((motorOut[0] + motorOut[1] + motorOut[2] + motorOut[3]) * 0.25f - motAvg) * 0.02f;
     motAvgShared = motAvg;
 

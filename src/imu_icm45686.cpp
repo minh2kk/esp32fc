@@ -45,7 +45,9 @@ uint32_t spiHz = IMU_SPI_HZ;
 // ta tự chạy MỘT giao dịch song công 15 byte bằng thanh ghi — giống hệt spiTransferBytesNL của Arduino nhưng
 // trong IRAM, không mutex. CS điều khiển bằng thanh ghi GPIO.
 static spi_dev_t* const dev = &GPSPI2;
-static FC_HOT void xfer(uint8_t* buf, int n) {        // song công, ghi đè buf; n <= 64
+volatile uint32_t spiTimeouts = 0;
+// Chờ cờ phần cứng có giới hạn: 15 byte ở 20 MHz mất ~6 µs; quá ~0,2–0,4 ms (bus kẹt) thì bỏ giao dịch, KHÔNG treo vòng bay.
+static FC_HOT bool xfer(uint8_t* buf, int n) {        // song công, ghi đè buf; n <= 64
   uint32_t w[16];
   int L = (n + 3) >> 2;
   w[L - 1] = 0; memcpy(w, buf, n);
@@ -53,12 +55,15 @@ static FC_HOT void xfer(uint8_t* buf, int n) {        // song công, ghi đè bu
   dev->ms_dlen.ms_data_bitlen = n * 8 - 1;
   for (int i = 0; i < L; i++) dev->data_buf[i] = w[i];
   dev->cmd.update = 1;
-  while (dev->cmd.update) {}
+  uint32_t guard = 0;
+  while (dev->cmd.update) if (++guard > 4000) { gpio_ll_set_level(&GPIO, PIN_IMU_CS, 1); spiTimeouts = spiTimeouts + 1; return false; }
   dev->cmd.usr = 1;
-  while (dev->cmd.usr) {}
+  guard = 0;
+  while (dev->cmd.usr) if (++guard > 4000) { gpio_ll_set_level(&GPIO, PIN_IMU_CS, 1); spiTimeouts = spiTimeouts + 1; return false; }
   for (int i = 0; i < L; i++) w[i] = dev->data_buf[i];
   gpio_ll_set_level(&GPIO, PIN_IMU_CS, 1);
   memcpy(buf, w, n);
+  return true;
 }
 static uint8_t fastWho() { uint8_t b[2] = {(uint8_t)(0x72 | 0x80), 0}; xfer(b, 2); return b[1]; }
 
@@ -123,7 +128,7 @@ FC_INLINE int16_t mk16(const uint8_t* p, bool le) {
 
 FC_HOT bool read(int16_t acc[3], int16_t gyr[3], int16_t& temp) {
   uint8_t r[15] = {(uint8_t)(REG_ACCEL_DATA_X1 | 0x80)};
-  xfer(r, 15);
+  if (!xfer(r, 15)) return false;
   const uint8_t* b = r + 1;
   for (int i = 0; i < 3; i++) {
     acc[i] = mk16(&b[i * 2], littleEndian);

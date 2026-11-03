@@ -11,6 +11,7 @@ namespace Icm45686 {
   constexpr float ACC_LSB_PER_G   = 1024.0f;   // ±32 g (rung mạnh từng làm ±16 g bão hòa — blackbox 14/10/2026)
   constexpr float GYRO_LSB_PER_DPS = 16.4f;    // ±2000 dps
   extern volatile uint32_t drdyCount;
+  extern volatile uint32_t spiTimeouts;        // số lần giao dịch SPI quá thời gian (bus kẹt) — bỏ mẫu thay vì treo
   extern uint32_t spiHz;                       // xung nhịp SPI đang dùng (20 MHz, hoặc 10 MHz nếu kiểm tra lỗi)
   extern int8_t lpfBoot[2], lpfNow[2];          // lọc trong chip gyro/accel: giá trị lúc bật nguồn và sau khi đặt (-1 = đọc lỗi)
 }

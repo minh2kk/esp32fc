@@ -1,6 +1,7 @@
 #pragma once
 // Ước lượng độ cao + bộ giữ độ cao (AltHold) + tự học ga treo.
 // Thuần C++ để chạy thử trên PC: test/sim_alt.cpp
+#include "kf3.h"
 #include <math.h>
 #include "fastmath.h"
 
@@ -49,10 +50,27 @@ struct Estimator {
   static constexpr int VH = 32;
   float vzHist_[VH] = {};  // lịch sử vận tốc đứng mỗi 10 ms (bù trễ GPS)
   int vhN_ = 0; float histAcc_ = 0;
+  // ---- Chế độ Kalman (EKF_ENABLE) ----
+  bool kf = false; float qa = 0.25f, qb = 1e-4f, kfGate = 5.0f;
+  Kf3::Axis ax;
+  float nisBaro = 0, nisVz = 0;
+  void kfConfig(bool on, float accSd, float biasSd, float gate) {
+    if (on && !kf) ax.init(1.0f, 0.25f, 0.04f);
+    // Trục đứng: accel tin hơn trục ngang (không lẫn sai số tư thế khi nghiêng) -> nhiễu quá trình 0,4 × EKF_ACC_SD
+    kf = on; qa = 0.16f * accSd * accSd; qb = biasSd * biasSd; kfGate = gate;
+  }
+  float altSd() const { return kf ? ax.posSd() : -1.0f; }
+  float vzSd() const { return kf ? ax.velSd() : -1.0f; }
+  void kfApply(const float d[3]) {
+    alt += d[0]; vz += d[1]; bias = clampf(bias + d[2], -2.0f, 2.0f);   // trạng thái 3 = bias (a = đo − bias), như Kf3
+    mdl_ += d[0];
+    for (auto& h : vzHist_) h += d[1];
+  }
 
   void predict(const EstConfig& c, float accUp, float dt) {
     (void)c;
     if (!init) return;
+    if (kf) ax.predict(dt, qa, qb);
     acc = accUp - bias;
     alt += vz * dt + 0.5f * acc * dt * dt;
     vz  += acc * dt;
@@ -76,6 +94,18 @@ struct Estimator {
     innovSd = clampf(innovSd, 0.05f, 3.0f);
     // Sai lệch lệch hẳn về một phía (bias accel vừa đổi: rung mạnh, nhiệt) -> tăng độ tin baro tới 3 lần
     boost = clampf(1.0f + (fabsf(innovMean) / innovSd - 1.5f), 1.0f, 3.0f);
+    if (kf) {
+      // Nhiễu đo = độ lệch chuẩn sai lệch baro đo được khi bay (luồng gió cánh, gió giật tự làm R lớn lên), chia cho
+      // hệ số tin thêm (rung lớn / accel bão hòa / sai lệch lệch hẳn một phía). Sai lệch quá cổng: cắt (Huber), không bỏ.
+      // Sàn 0,3 m: sai số baro có tương quan theo thời gian (áp động khi bay ngang, trôi nhiệt), không phải nhiễu trắng —
+      // không có sàn thì Kalman tin baro quá mức (SITL rf_long_gap: lệch 0,77 m; có sàn: 0,24 m).
+      float sdR = fmaxf(innovSd, 0.3f) / (wScale * boost), R = sdR * sdR;
+      float S = ax.S(0, R), lim = kfGate * sqrtf(S);
+      nisBaro = e * e / S;
+      float d[3]; ax.update(0, clampf(e, -lim, lim), R, d);
+      kfApply(d);
+      return;
+    }
     float lim = c.gate * innovSd + fabsf(innovMean);
     float eu = clampf(e, -lim, lim);
     float w = c.w * wScale * boost;
@@ -88,19 +118,27 @@ struct Estimator {
   }
   // Vận tốc đứng từ GPS Doppler (m/s, dương = lên). dt: khoảng giữa 2 mẫu GPS, gain: độ tin (1/s),
   // delayS: trễ GPS -> so với vận tốc ước lượng cùng thời điểm (lịch sử 10 ms), sửa cả lịch sử.
-  void gpsVz(float vzGps, float dt, float gain = 1.5f, float delayS = 0.0f) {
+  void gpsVz(float vzGps, float dt, float gain = 1.5f, float delayS = 0.0f, float sd = 0.3f) {
     if (!init) return;
     int lag = (int)(delayS / 0.01f + 0.5f); if (lag > VH - 1) lag = VH - 1;
     float past = lag > 0 ? vzHist_[(vhN_ - lag + VH * 4) % VH] : vz;
+    if (kf) {                                       // Doppler: độ lệch chuẩn từ sAcc của GPS; ngoài cổng thì bỏ
+      float R = fmaxf(sd, 0.1f) * fmaxf(sd, 0.1f), y = vzGps - past, S = ax.S(1, R);
+      nisVz = y * y / S;
+      if (nisVz > kfGate * kfGate) return;
+      float d[3]; ax.update(1, y, R, d); kfApply(d);
+      return;
+    }
     float k = clampf(gain * dt, 0.0f, 0.5f), d = (vzGps - past) * k;
     vz += d;
     for (auto& h : vzHist_) h += d;
   }
-  void reset(float a) { alt = a; vz = 0; mdl_ = a; init = true; }
+  void reset(float a) { alt = a; vz = 0; mdl_ = a; init = true; if (kf) { ax.p[0] = 0.01f; ax.p[1] = ax.p[2] = 0; } }
   // Máy đứng yên trên mặt đất (DISARM, hoặc đang tăng ga nhưng ga chưa đủ nhấc): biết chắc vận tốc đứng = 0
   // -> kéo vz về 0 và học bias accel nhanh. Nhờ vậy lúc cất cánh vz/bias đã đúng, không trôi lên/xuống.
   void zupt(float dt) {
     if (!init) return;
+    if (kf) { float d[3]; ax.update(1, -vz, 0.05f * 0.05f, d); kfApply(d); return; }   // vận tốc đứng = 0 (σ 5 cm/s)
     float e = -vz;
     vz += e * clampf(4.0f * dt, 0.0f, 1.0f);
     bias -= e * 2.0f * dt;

@@ -190,6 +190,10 @@
   X(NAV_EST_POS_W, 1.0,    0.1, 5,   "Nav",     0, "Ước lượng: độ tin vị trí GPS (1/s)") \
   X(NAV_EST_VEL_W, 3.0,    0.2, 10,  "Nav",     0, "Ước lượng: độ tin vận tốc GPS (1/s)") \
   X(NAV_GLITCH_M,  20,     5, 100,   "Nav",     0, "Bước nhảy GPS lớn hơn (m) bị loại") \
+  X(EKF_ENABLE,    1,      0, 1,     "Nav",     0, "Ước lượng vị trí / độ cao: 1 = bộ lọc Kalman (độ tin theo sai số cảm biến, loại mẫu theo thống kê), 0 = bộ lọc bù cũ") \
+  X(EKF_ACC_SD,    0.5,    0.05, 5,  "Nav",     0, "Kalman: nhiễu gia tốc (m/s²) — lớn = tin cảm biến ngoài (GPS, baro) hơn, nhỏ = tin accel hơn") \
+  X(EKF_BIAS_SD,   0.03,   0.001, 0.5,"Nav",    0, "Kalman: tốc độ trôi bias accel (m/s³); lớn = học nhanh khi bias đổi đột ngột (rung, nhiệt)") \
+  X(EKF_GATE,      5,      2, 20,    "Nav",     0, "Kalman: loại mẫu GPS / flow lệch quá bao nhiêu σ (baro: cắt bớt thay vì loại)") \
   /* ---- Cảm biến khoảng cách ToF + optical flow (MTF-01P) ---- */ \
   X(MTF_BAUD,      0,      0, 921600,"Range",   1, "Baud UART MTF-01P: 0 = tự dò (115200, 921600, 460800, 230400, 57600, 38400)") \
   X(MTF_HB,        1,      0, 1,     "Range",   0, "Gửi heartbeat MicoLink khi chưa có dữ liệu (module ở chế độ AUTO tự chuyển sang MicoLink)") \

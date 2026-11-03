@@ -572,7 +572,7 @@ Kiểm chứng: build sạch; `test/sim_fastmath.cpp` (sai số toán nhanh, PT1
 ### Đo tải CPU, SITL, tối ưu theo số đo (27/10/2026)
 
 - **Hệ thống → Tải CPU**: % tải từng core và từng task FreeRTOS (vòng rate, attitude, WiFi, web, FFT…, kèm stack còn trống), thời gian từng chặng vòng attitude (µs/vòng so với ngân sách 2 000 µs), từng chặng task hệ thống (CRSF, GPS + flow, I2C, blackbox, web, MAVLink) và vòng rate. Bảng task chỉ lấy khi DISARM và chỉ khi trang đang mở (lấy bảng phải khóa nhân FreeRTOS vài chục µs); chặng đo bằng bộ đếm chu kỳ CPU nên luôn có, kể cả khi bay. `attUs` giờ là trung bình (trước là vòng cuối).
-- **SITL** (`test/sitl/`): biên dịch nguyên `rate_loop.cpp`, `att_loop.cpp`, `flight.cpp`, `calibration.cpp`, `autotune_ctl.cpp`, `params.cpp` cho PC; task FreeRTOS chạy lần lượt theo đồng hồ ảo (IMU 3,2 kHz -> ngắt -> vòng rate; attitude 2 ms), mô hình quad 6 bậc tự do (lực đẩy cong, motor trễ 30 ms, cản gió, mặt đất), IMU/baro/la bàn/GPS 10 Hz trễ 100 ms có nhiễu, phi công ảo. 11 kịch bản (≈ 40 s chạy tất cả; thêm `batt_rth`, `batt_land`; thêm `rf_maneuver`, `rf_long_gap` có laser 50 Hz trễ 20 ms): `poshold_rth` (AltHold, POSHOLD gió 3 m/s, bay tới rồi thả cần, RTH về hạ, tự DISARM), `failsafe_land`, `angle_steps`, `auto_takeoff`, `gps_glitch`, `wind_strong` (8 m/s), `stuck_ground`. Kết quả: giữ độ cao 0,04 m RMS, giữ vị trí 0,22 m RMS (gió 3 m/s) / 0,19 m (8 m/s), phanh dừng sau 0,7 m, RTH hạ cách home 0,12 m. `SITL_TRACE=a SITL_TRACE2=b` in chi tiết 10 Hz; `SITL_PROF=1` in tỉ lệ thời gian các chặng vòng attitude.
+- **SITL** (`test/sitl/`): biên dịch nguyên `rate_loop.cpp`, `att_loop.cpp`, `flight.cpp`, `calibration.cpp`, `autotune_ctl.cpp`, `params.cpp` cho PC; task FreeRTOS chạy lần lượt theo đồng hồ ảo (IMU 3,2 kHz -> ngắt -> vòng rate; attitude 2 ms), mô hình quad 6 bậc tự do (lực đẩy cong, motor trễ 30 ms, cản gió, mặt đất), IMU/baro/la bàn/GPS 10 Hz trễ 100 ms có nhiễu, phi công ảo. 14 kịch bản (≈ 40 s chạy tất cả; thêm `gps_poor`; `SITL_SEED=n` đổi chuỗi nhiễu; thêm `core0_hang`, `core1_hang`; thêm `batt_rth`, `batt_land`; thêm `rf_maneuver`, `rf_long_gap` có laser 50 Hz trễ 20 ms): `poshold_rth` (AltHold, POSHOLD gió 3 m/s, bay tới rồi thả cần, RTH về hạ, tự DISARM), `failsafe_land`, `angle_steps`, `auto_takeoff`, `gps_glitch`, `wind_strong` (8 m/s), `stuck_ground`. Kết quả: giữ độ cao 0,04 m RMS, giữ vị trí 0,22 m RMS (gió 3 m/s) / 0,19 m (8 m/s), phanh dừng sau 0,7 m, RTH hạ cách home 0,12 m. `SITL_TRACE=a SITL_TRACE2=b` in chi tiết 10 Hz; `SITL_PROF=1` in tỉ lệ thời gian các chặng vòng attitude.
 - **Lỗi SITL tìm ra và đã sửa:**
   - *Hạ cánh tự động/failsafe lâu mới DISARM (8 s)*: khi chân đã chạm đất, I của vòng rate/vòng góc + giữ vị trí vẫn tích lũy -> motor lệch nhau, máy giật trên đất, không "đứng yên" đủ 1 s. Nay: đang hạ tự động mà vận tốc đứng ≈ 0 và ga ở đáy 0,15 s là xóa I; điều kiện đứng yên dùng gyro lọc 3 Hz. DISARM sau ~1,7 s.
   - *Bộ phát hiện "kẹt trên đất" báo nhầm giữa trời* (nguy hiểm: bỏ AltHold, về ga idle, rơi 1,7 m/s): so ga tức thời với đáy tức thời nên nhiễu ga khi gió giật thành "ga tăng mà không tăng tốc". Nay so ga lọc 3 Hz, và bộ giữ độ cao phải đang đòi đi lên. Kịch bản `stuck_ground` (accel lệch -0,25 g khi nằm đất) xác nhận vẫn nhận ra trường hợp thật.
@@ -608,6 +608,56 @@ Không cần gán công tắc RTH, FC vẫn tự xử lý pin cạn:
 - SITL (kịch bản mới):
   - `batt_rth`: bay ra 57 m trong gió 3 m/s, pin tụt dần. FC tự RTH lúc pin còn ~50 s, chỉ leo tới 11 m (trước sửa: 21 m), hạ cách home 0,10 m, xong sớm hơn 20 s.
   - `batt_land`: gió 4 m/s, không bật POSHOLD, pin nguy hiểm. Từ lúc bắt đầu hạ tới khi chạm đất, máy trôi 21,3 m trước sửa và 2,8 m sau sửa; 2,8 m này gần như là quãng phanh, vì lúc đó máy đang bị gió đẩy ~5 m/s.
+
+### Chịu lỗi khi một core treo (03/11/2026)
+
+Sau một lần motor tắt giữa trời khi bay mission (log có "CORE 0 không phản hồi"):
+- **Trước đây:** core 0 không gửi lệnh quá 100 ms thì core 1 giữ tốc độ quay = 0 với ga cố định `FS_THR`, rồi **tắt motor sau `FS_LAND_TIME` (6 s) bất kể độ cao**. Với `ESC_PROTO` = 4 (PWM đồng bộ) hoặc DShot, xung ra ESC do task trên core 0 phát, nên core 0 khựng là ESC mất tín hiệu ngay.
+- **Core 0 treo → core 1 tự giữ máy:** ước lượng nghiêng dự phòng trên core 1 (vector trọng lực quay theo gyro, kéo về accel, ~30 phép nhân / vòng) để **tự cân bằng**. Vận tốc đứng tích phân accel; lúc core 0 còn sống, nó bám vận tốc đứng của core 0 (đã trộn baro) và học luôn sai lệch accel. Máy hạ 0,6 m/s quanh ga treo (PI). Chỉ **tắt motor khi nhận ra chạm đất**: đòi hạ mạnh mà máy không hề tăng tốc xuống. Quá thời gian dự kiến tới đất (tính từ độ cao cuối), FC giảm ga dần để thăm dò: còn trên không thì máy rơi nhanh hơn, FC bỏ thăm dò và chờ thêm. Có cả giới hạn `FS_DESC_MAXT`. Core 0 chạy lại thì trả quyền ngay. **Nên dùng `ESC_PROTO = 0`** (PWM 400 Hz phần cứng): khi đó core 1 ghi thẳng ra ESC, không phụ thuộc core 0.
+- **Core 1 treo → core 0 tiếp quản:** vòng attitude không nhận mẫu IMU quá 30 ms khi đang bay thì core 0 tự đọc IMU, chạy bộ ổn định dự phòng 500 Hz (cùng PID và mixer), **hạ cánh khẩn cấp giữ vị trí GPS** và DISARM khi chạm đất. Giữ quyền tới khi DISARM; vòng rate nếu chạy lại cũng không đụng SPI / motor.
+- **Cả hai hỏng → khởi động lại:** bộ giám sát phần cứng (Task WDT) có 2 "người dùng": vòng rate (hoặc core 0 đang thay nó) và vòng attitude (hoặc core 1 đang thay nó). Khi ARM: 1,5 s không được nuôi thì khởi động lại chip, motor dừng hẳn thay vì quay không kiểm soát. Khi DISARM chỉ cảnh báo (30 s), để ghi flash / OTA không làm khởi động lại. Khởi động lại giữa trời đồng nghĩa với rơi (cần 2–5 s để chạy lại và ESC phải arm lại), nên đây chỉ là phương án cuối.
+- **Bỏ chỗ có thể treo:**
+  - `wrap180` / `wrap360` không còn dùng vòng lặp `while` (trước đây giá trị vô cực / rất lớn làm vòng attitude chạy mãi); NaN / vô cực → 0. So với bản cũ trên 400 000 góc: lệch < 2e-5°.
+  - Chờ cờ SPI của IMU có giới hạn (~0,2–0,4 ms): quá thì bỏ mẫu, không treo vòng bay.
+  - AsyncTCP không đăng ký watchdog.
+- **SITL** (kịch bản mới, dừng hẳn một task giữa trời):
+  - `core0_hang`: POSHOLD 3 m, gió 2 m/s. Nghiêng tối đa 6,3°, chạm đất 0,72 m/s, tắt motor 4,4 s sau khi chạm đất. Trôi theo gió 11 m (core 1 không có GPS).
+  - Thử thêm từ 15 m: chạm đất 0,82 m/s, tắt motor ~10 s sau khi chạm đất.
+  - `core1_hang`: core 0 tiếp quản. Nghiêng tối đa 8,5°, chạm đất 0,80 m/s, trôi 0,1 m, DISARM 1,6 s sau khi chạm đất.
+
+### Bộ lọc Kalman cho ước lượng vị trí + độ cao (03/11/2026)
+
+`EKF_ENABLE = 1` (mặc định; 0 = bộ lọc bù cũ). Tư thế vẫn lấy từ AHRS Mahony, nên khi đã biết tư thế thì mô hình là tuyến tính và EKF rút về đúng bộ lọc Kalman thường: tính chính xác, rẻ. Mỗi trục (bắc, đông, đứng) có một bộ 3 trạng thái `[vị trí, vận tốc, bias accel]` (`src/kf3.h`). Hiệp phương sai trục ngang cập nhật mỗi 10 ms, trục đứng mỗi vòng 2 ms, vài chục phép nhân. Các phép đo được bù trễ bằng lịch sử trạng thái như trước.
+- **Độ tin theo sai số cảm biến:**
+  - GPS: vị trí σ = `hAcc`, vận tốc σ = `sAcc` (do module tự báo; NMEA không có `sAcc` thì vận tốc σ = 1 m/s).
+  - Baro: σ = độ lệch chuẩn sai lệch đo được khi bay, sàn 0,3 m vì sai số baro có tương quan (áp động khi bay ngang, trôi nhiệt).
+  - Vận tốc đứng GPS: σ = `sAcc`.
+  - Optical flow: σ ≈ 0,4 / (`FLOW_VEL_W` × chất lượng).
+  - Đứng yên trên đất: vận tốc = 0 (σ 5 cm/s).
+- **Hệ số sửa tự co giãn** theo độ bất định hiện tại: vừa mất GPS rồi có lại thì tin GPS nhiều hơn; đang chắc chắn thì một mẫu nhiễu ít tác dụng.
+- **Loại mẫu theo thống kê:** GPS / flow lệch quá `EKF_GATE` σ (5) thì loại. Vẫn giữ ngưỡng `NAV_GLITCH_M`, nhánh "vị trí nhảy nhưng Doppler khớp thì vẫn dùng vận tốc", và đặt lại sau 2 s lệch liên tục. Baro lệch quá cổng thì bị cắt bớt, không loại.
+- **Báo độ tin của chính ước lượng:** trang Bay → *Độ tin ước lượng*: σ vị trí, vận tốc, độ cao, và độ khớp (NIS) của GPS / baro. NIS ~1 là bình thường; lớn kéo dài nghĩa là cảm biến lệch so với chuyển động đo bằng accel.
+- Tham số:
+  - `EKF_ACC_SD` (0,5 m/s²): nhiễu gia tốc; trục đứng dùng 0,4 × giá trị này.
+  - `EKF_BIAS_SD` (0,03 m/s³): bias accel học nhanh khi đổi đột ngột.
+  - `EKF_GATE` (5).
+- **Kiểm chứng:**
+  - `test/sim_kf.cpp`: khớp bộ Kalman ma trận đầy đủ (sai < 1e-4); nhất quán: sai số thật / σ báo ra (NEES) 0,93, NIS 0,99, học đúng bias.
+  - SITL: 14 kịch bản (thêm `gps_poor`: GPS nhiễu + trôi ~2 m trong 20 s), mỗi kịch bản 6 chuỗi nhiễu khác nhau, cả 2 bộ lọc đều đạt hết:
+
+  | Kịch bản (trung bình 6 lần) | Bộ lọc bù | Kalman |
+  |---|---|---|
+  | Giữ vị trí gió 3 m/s, RMS | 0,138 m | **0,112 m** |
+  | Giật góc mục tiêu khi giữ vị trí | 0,39° | **0,21°** |
+  | Giữ vị trí gió 8 m/s, RMS | 0,137 m | **0,110 m** |
+  | GPS kém 20 s, RMS / giật góc | 0,72 m / 1,85° | **0,27 m / 0,33°** |
+  | GPS nhảy 30 m, lệch | 0,38 m | **0,32 m** |
+  | Laser mất 2 s khi đánh lái, lệch độ cao | 0,335 m | **0,32 m** |
+  | Accel lệch −0,25 g khi nằm đất, nhấc lên | 0,42 m | **0,02 m** (học bias trước khi kịp nhấc) |
+  | Hạ RTH vì pin, cách home | 0,235 m | **0,198 m** |
+
+  Lưu ý: so sánh trên 1 chuỗi nhiễu có thể lệch nhiều. Trước khi chạy nhiều chuỗi (`SITL_SEED`), có lúc thấy Kalman tốt hơn hoặc kém hơn tùy may rủi.
+- Chưa có: ước lượng tư thế trong cùng bộ lọc (AHRS vẫn riêng), trạng thái gió, độ lệch baro theo GPS (vẫn dùng `ALT_GPS_TAU` bên ngoài), độ cao địa hình cho laser.
 
 ## Quy trình trước chuyến bay đầu tiên
 

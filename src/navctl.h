@@ -5,6 +5,7 @@
 // Khung tọa độ: N (bắc thật), E (đông), đơn vị m, m/s, m/s². Gốc = điểm GPS tốt đầu tiên.
 #include <math.h>
 #include "fastmath.h"
+#include "kf3.h"
 #include <stdint.h>
 
 namespace Nav {
@@ -21,6 +22,8 @@ struct EstConfig {
   float wVel = 3.0f;         // tốc độ kéo vận tốc về GPS (1/s)
   float wBias = 0.4f;        // tốc độ học bias accel (1/s²)
   float glitchM = 20.0f;     // sai lệch vị trí lớn hơn => coi là nhảy GPS
+  // Chế độ Kalman (EKF_ENABLE): độ lệch chuẩn phép đo (m, m/s) và cổng loại mẫu (số σ)
+  float posSd = 1.0f, velSd = 0.3f, gate = 5.0f;
 };
 
 class Estimator {
@@ -33,7 +36,19 @@ class Estimator {
   // theo cùng độ dời để máy KHÔNG bay theo bước nhảy của khung tọa độ.
   uint32_t resets = 0; float resetD[2] = {0, 0};
 
+  // ---- Chế độ Kalman ----
+  bool kf = false; float qa = 0.25f, qb = 1e-4f;   // mật độ nhiễu gia tốc / bước ngẫu nhiên bias
+  Kf3::Axis ax[2];
+  float nisPos = 0, nisVel = 0;                     // NIS gần nhất (≈ 1 là bình thường; > gate² = loại)
+  void kfConfig(bool on, float accSd, float biasSd) {
+    if (on && !kf) for (auto& a : ax) a.init(4.0f, 1.0f, 0.04f);
+    kf = on; qa = accSd * accSd; qb = biasSd * biasSd;
+  }
+  float posSd() const { return kf ? fmaxf(ax[0].posSd(), ax[1].posSd()) : -1.0f; }
+  float velSd() const { return kf ? fmaxf(ax[0].velSd(), ax[1].velSd()) : -1.0f; }
+
   void reset(float pn, float pe, float vn, float ve) {
+    if (kf) for (auto& a : ax) a.init(4.0f, 1.0f, 0.04f);
     pos[0] = pn; pos[1] = pe; vel[0] = vn; vel[1] = ve; bias[0] = bias[1] = 0;
     for (auto& h : hist_) { h.p[0] = pn; h.p[1] = pe; h.v[0] = vn; h.v[1] = ve; }
     histT_ = 0; tSinceGps_ = 0; valid = true; badRun_ = 0;
@@ -52,6 +67,7 @@ class Estimator {
     // lưu lịch sử mỗi 10 ms
     histAcc_ += dt;
     if (histAcc_ >= 0.01f) {
+      if (kf) for (auto& x : ax) x.predict(histAcc_, qa, qb);   // hiệp phương sai: mỗi 10 ms là đủ
       histAcc_ = 0;
       histT_ = (histT_ + 1) % N;
       hist_[histT_].p[0] = pos[0]; hist_[histT_].p[1] = pos[1];
@@ -64,6 +80,7 @@ class Estimator {
   // Trả về false nếu mẫu bị loại (nhảy GPS).
   bool correct(const EstConfig& c, float pn, float pe, float vn, float ve, float dtg, float accW) {
     if (!valid) { reset(pn, pe, vn, ve); return true; }
+    if (kf) return correctKf(c, pn, pe, vn, ve);
     int lag = (int)(c.delayS / 0.01f + 0.5f);
     if (lag >= N) lag = N - 1;
     const Hist& h = hist_[(histT_ - lag + N) % N];
@@ -116,6 +133,15 @@ class Estimator {
     const Hist& h = hist_[(histT_ - lag + N) % N];
     float ev[2] = { vn - h.v[0], ve - h.v[1] };
     lastInnovVel = len2(ev[0], ev[1]);
+    if (kf) {                                       // độ lệch chuẩn flow ~ 0,4 / w (w = FLOW_VEL_W × chất lượng: 4 -> 0,1 m/s)
+      float sd = clampf(0.4f / fmaxf(w, 0.1f), 0.05f, 2.0f), R = sd * sd;
+      float n0 = ev[0] * ev[0] / ax[0].S(1, R), n1 = ev[1] * ev[1] / ax[1].S(1, R);
+      nisVel = 0.5f * (n0 + n1);
+      if (n0 > c.gate * c.gate || n1 > c.gate * c.gate || lastInnovVel > gate * 2) { flowRejects++; return false; }
+      for (int i = 0; i < 2; i++) { float d[3]; ax[i].update(1, ev[i], R, d); applyKf(i, d); }
+      tSinceGps_ = 0;
+      return true;
+    }
     if (lastInnovVel > gate) { flowRejects++; return false; }
     dtm = clampf(dtm, 0.005f, 0.2f);
     float kv = clampf(w * dtm, 0, 0.5f);
@@ -131,6 +157,46 @@ class Estimator {
   uint32_t flowRejects = 0;
 
  private:
+  // Sửa trạng thái trục i theo dx = [dp, dv, db] và dịch cả lịch sử (để lần so sánh trễ sau vẫn đúng)
+  void applyKf(int i, const float d[3]) {
+    pos[i] += d[0]; vel[i] += d[1]; bias[i] = clampf(bias[i] + d[2], -2.0f, 2.0f);
+    for (auto& hh : hist_) { hh.p[i] += d[0]; hh.v[i] += d[1]; }
+  }
+  // GPS theo Kalman: sai lệch so với trạng thái lúc GPS đo (bù trễ), độ tin theo hAcc / sAcc, cổng NIS từng trục.
+  bool correctKf(const EstConfig& c, float pn, float pe, float vn, float ve) {
+    int lag = (int)(c.delayS / 0.01f + 0.5f);
+    if (lag >= N) lag = N - 1;
+    const Hist& h = hist_[(histT_ - lag + N) % N];
+    float ep[2] = { pn - h.p[0], pe - h.p[1] };
+    float ev[2] = { vn - h.v[0], ve - h.v[1] };
+    lastInnovPos = len2(ep[0], ep[1]); lastInnovVel = len2(ev[0], ev[1]);
+    const float Rp = c.posSd * c.posSd, Rv = c.velSd * c.velSd, g2 = c.gate * c.gate;
+    float np[2], nv[2];
+    for (int i = 0; i < 2; i++) { np[i] = ep[i] * ep[i] / ax[i].S(0, Rp); nv[i] = ev[i] * ev[i] / ax[i].S(1, Rv); }
+    nisPos = 0.5f * (np[0] + np[1]); nisVel = 0.5f * (nv[0] + nv[1]);
+    bool velOk = nv[0] < g2 && nv[1] < g2;
+    if (np[0] > g2 || np[1] > g2 || lastInnovPos > c.glitchM) {
+      glitches++;
+      if (++badRun_ >= 20) {                        // 2 s liên tục lệch => GPS đúng, mình sai: đặt lại (báo độ dời)
+        resetD[0] = pn - h.p[0]; resetD[1] = pe - h.p[1]; resets++;
+        float p0 = pos[0] + resetD[0], p1 = pos[1] + resetD[1], v0 = vel[0], v1 = vel[1], b0 = bias[0], b1 = bias[1];
+        reset(p0, p1, v0, v1); bias[0] = b0; bias[1] = b1;
+        return false;
+      }
+      if (velOk) {                                  // vị trí nhảy nhưng Doppler khớp: vẫn dùng vận tốc
+        tSinceGps_ = 0;
+        for (int i = 0; i < 2; i++) { float d[3]; ax[i].update(1, ev[i], Rv, d); applyKf(i, d); }
+      }
+      return false;
+    }
+    badRun_ = 0; tSinceGps_ = 0;
+    for (int i = 0; i < 2; i++) {
+      float d[3];
+      ax[i].update(0, ep[i], Rp, d); applyKf(i, d);
+      if (velOk) { float y = ev[i] - d[1]; ax[i].update(1, y, Rv, d); applyKf(i, d); }
+    }
+    return true;
+  }
   static constexpr int N = 64;                     // 0,64 s lịch sử
   struct Hist { float p[2], v[2]; } hist_[N] = {};
   int histT_ = 0; float histAcc_ = 0, tSinceGps_ = 0; int badRun_ = 0;

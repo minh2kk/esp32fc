@@ -31,6 +31,7 @@
 #include <esp_heap_caps.h>
 #include <esp_cpu.h>
 #include <esp_timer.h>
+#include <esp_task_wdt.h>
 #include "fastmath.h"
 
 namespace Flight {
@@ -110,8 +111,14 @@ FC_INLINE Vec3 align(Vec3 v, int rot, bool flip) {
   if (flip) { r.y = -r.y; r.z = -r.z; }
   return r;
 }
-static inline float wrap360(float a) { while (a < 0) a += 360; while (a >= 360) a -= 360; return a; }
-static inline float wrap180(float a) { while (a > 180) a -= 360; while (a < -180) a += 360; return a; }
+// Quy góc về [0, 360) / [-180, 180] KHÔNG dùng vòng lặp: trước đây `while (a >= 360) a -= 360` với a vô cực hoặc rất lớn
+// (lỗi số học ở đâu đó) chạy mãi / hàng triệu vòng -> treo vòng attitude. NaN / vô cực -> 0.
+static inline float wrap360(float a) {
+  if (!(a > -1e7f && a < 1e7f)) return 0.0f;
+  a -= 360.0f * floorf(a * (1.0f / 360.0f));
+  return a >= 360.0f ? 0.0f : a;
+}
+static inline float wrap180(float a) { a = wrap360(a); return a > 180.0f ? a - 360.0f : a; }
 
 // ------------------------------------------------------------------
 //  Hàm giữa các module
@@ -121,7 +128,16 @@ void rateLoop(void*);                              // rate_loop.cpp — task cor
 void dynLoop(void*);                               // rate_loop.cpp — task core 1, ưu tiên thấp
 void attitudeLoop(void*);                          // att_loop.cpp  — task core 0
 void calStep(const Vec3& gyroRaw, const Vec3& accRaw);   // calibration.cpp — gọi từ vòng rate khi đang hiệu chuẩn
-void atLoop(void*);                                // autotune_ctl.cpp — task core 0, ưu tiên thấp
+void atLoop(void*);
+// ---- Chịu lỗi khi một core treo ----
+extern volatile bool core0Owns;                      // core 0 đã tiếp quản động cơ (vòng rate core 1 treo)
+void mixCtrl(const Ctrl& c, const float out[3], Mix::Out& mo, float motorOut[4], float& comp);   // rate_loop.cpp
+void loadRateConfig(Pid::RateConfig& c);             // rate_loop.cpp
+// Bộ giám sát phần cứng (Task WDT) khi đang ARM: 2 "người dùng" — 0 = vòng rate (hoặc core 0 đang thay nó),
+// 1 = vòng attitude (hoặc core 1 đang thay nó). Một người dùng không được nuôi 1,5 s (tức là core treo VÀ phần dự
+// phòng cũng không chạy = cả 2 core hỏng) -> khởi động lại chip: motor dừng hẳn thay vì quay không kiểm soát.
+void wdtFeed(int who);
+void wdtArm(bool armed);                                // autotune_ctl.cpp — task core 0, ưu tiên thấp
 // AutoTune điều phối (gọi từ vòng attitude 500 Hz)
 void atuneStep(bool sw, const char* why);          // why = nullptr: đủ điều kiện đo
 void atuneOnDisarm(bool sw);                       // DISARM: lưu (nếu xong + công tắc bật) hoặc hủy

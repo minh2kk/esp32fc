@@ -87,7 +87,9 @@ void vTaskDelayUntil(TickType_t* last, TickType_t inc) {
 static void (*imuIsrFn)() = nullptr;
 void attachInterrupt(int, void (*isr)(), int) { imuIsrFn = isr; }
 
+static std::string sitlFrozen;                           // tên task "treo" (kịch bản core treo): không bao giờ chạy lại
 static bool ready(Task* t) {
+  if (!sitlFrozen.empty() && t->name == sitlFrozen) return false;
   if (t->st == Task::READY) return true;
   if (t->st == Task::WAIT_NOTIFY) return t->notify > 0 || simUs >= t->wake;
   return simUs >= t->wake;
@@ -204,7 +206,7 @@ struct Quad {
 
 // ============================ kịch bản ============================
 struct Rc { int roll = 1500, pitch = 1500, thr = 1000, yaw = 1500; bool arm = false, alt = false, pos = false, rth = false, aut = false, link = true; };
-static double gpsGlitchN = 0;   // m, cộng vào vị trí GPS (kịch bản GPS nhảy)
+static double gpsGlitchN = 0, gpsBadSd = 0, gpsBadHacc = 0;   // GPS kém (dưới tán cây): nhiễu thêm (m) + hAcc báo   // m, cộng vào vị trí GPS (kịch bản GPS nhảy)
 static double angJit = 0;      // ° RMS phần 3–20 Hz của góc mục tiêu khi giữ vị trí
 static double baroErr = 0;      // m, sai số baro
 static double accErrZ = 0;      // g, lệch accel trục z (rung làm sai ước lượng độ cao, như blackbox 14/10)
@@ -303,8 +305,10 @@ int main(int argc, char** argv) {
                             accErrZ = t > 36 ? -0.25 : 0; },
     [&](FILE* o) {
       bool det = false; for (auto& m : msgs) if (m.find("NẰM TRÊN ĐẤT") != std::string::npos) det = true;
+      // Đạt nếu: nhận ra nằm đất và không bay lên quá 0,6 m, HOẶC ước lượng tự học được bias mới nên máy không hề nhấc
+      // (bộ lọc Kalman thường gặp: bias accel học nhanh qua baro, không có ga thừa để phát hiện).
       fprintf(o, "  nhận ra nằm đất: %s; cao nhất sau khi hạ %.2f m%s\n", det ? "có" : "KHÔNG", holdAlt.mx, Q.tipped ? ", LẬT" : "");
-      return det && holdAlt.mx < 0.6 && !Q.tipped;
+      return ((det && holdAlt.mx < 0.6) || holdAlt.mx < 0.1) && !Q.tipped;
     }});
 
   // 8) laser sát đất: AltHold 1 m bằng laser, đánh lái tới/lui/trái/phải liên tục. Sàn tối: nghiêng > 12° là mất laser,
@@ -353,10 +357,43 @@ int main(int argc, char** argv) {
       return battLandOn && battDrift < 3.5 && disarmAt > 0 && Q.crashV < 2.0 && !Q.tipped;
     }});
 
+  // 12) core 0 treo giữa trời (vòng attitude: AHRS, độ cao, GPS, chế độ bay đều dừng): core 1 phải tự cân bằng theo
+  //     ước lượng dự phòng, hạ êm và chỉ tắt motor sau khi chạm đất (trước đây: tắt motor sau 6 s dù đang ở trên cao)
+  static bool wasAirHang = true; static double hangAt = 25, hangTilt = 0, hangPos[2] = {0, 0}, hangTdV = 0, prevVz = 0;
+  S.push_back({"core0_hang", "POSHOLD 3 m, gió 2 m/s -> vòng attitude (core 0) treo hẳn lúc 25 s -> core 1 tự cân bằng, hạ, tắt motor khi chạm đất", 60, {2, 0, 0},
+    [&](double t, Rc& rc) { static int hold = 0; rc.arm = t > 4; rc.alt = t > 12; rc.thr = t < 5 ? 1000 : t < 12 ? (hold = pilotThr(3.0)) : hold; rc.pos = t > 18;
+                            if (t >= hangAt) sitlFrozen = "attitude"; },
+    [&](FILE* o) {
+      bool msg = false, land = false; for (auto& m : msgs) { if (m.find("core 1 tự cân bằng") != std::string::npos) msg = true; if (m.find("chạm đất — tắt động cơ") != std::string::npos) land = true; }
+      fprintf(o, "  báo core 0 treo: %s; nghiêng lớn nhất khi hạ %.1f°; chạm đất lúc %.1f s (%.1f s sau khi treo) với %.2f m/s; trôi %.1f m; motor tắt sau chạm đất: %s%s\n",
+              msg ? "có" : "KHÔNG", hangTilt, firstTouch, firstTouch - hangAt, hangTdV, hypot(Q.p[0] - hangPos[0], Q.p[1] - hangPos[1]), land && !motSpin ? "có" : "KHÔNG", Q.tipped ? ", LẬT" : "");
+      return msg && land && !motSpin && hangTilt < 25 && hangTdV < 1.5 && !Q.tipped && firstTouch > hangAt;
+    }});
+  // 13) core 1 (vòng rate) treo giữa trời: core 0 phải tiếp quản động cơ (tự đọc IMU, ổn định 500 Hz) và hạ cánh, giữ vị trí GPS
+  S.push_back({"core1_hang", "POSHOLD 3 m, gió 2 m/s -> vòng rate (core 1) treo hẳn lúc 25 s -> core 0 tiếp quản, hạ cánh khẩn cấp giữ vị trí, DISARM", 60, {2, 0, 0},
+    [&](double t, Rc& rc) { static int hold = 0; rc.arm = t > 4; rc.alt = t > 12; rc.thr = t < 5 ? 1000 : t < 12 ? (hold = pilotThr(3.0)) : hold; rc.pos = t > 18;
+                            if (t >= hangAt) sitlFrozen = "rate"; },
+    [&](FILE* o) {
+      bool msg = false; for (auto& m : msgs) if (m.find("core 0 tiếp quản") != std::string::npos) msg = true;
+      fprintf(o, "  core 0 tiếp quản: %s; nghiêng lớn nhất khi hạ %.1f°; chạm đất lúc %.1f s với %.2f m/s, DISARM lúc %.1f s; trôi %.1f m%s\n",
+              msg ? "có" : "KHÔNG", hangTilt, firstTouch, hangTdV, disarmAt, hypot(Q.p[0] - hangPos[0], Q.p[1] - hangPos[1]), Q.tipped ? ", LẬT" : "");
+      return msg && disarmAt > hangAt && hangTilt < 25 && hangTdV < 1.5 && !Q.tipped && hypot(Q.p[0] - hangPos[0], Q.p[1] - hangPos[1]) < 3.0;
+    }});
+
+  // 14) GPS kém 20 s (dưới tán cây / gần nhà cao: nhiễu + trôi ~2 m, hAcc báo 2,4 m) khi đang POSHOLD trong gió
+  S.push_back({"gps_poor", "POSHOLD gió 3 m/s -> 30–50 s GPS kém (nhiễu + trôi ~2 m, hAcc 2,4 m) -> máy không được lắc / chạy theo nhiễu GPS", 60, {3, 0, 0},
+    [&](double t, Rc& rc) { static int hold = 0; rc.arm = t > 4; rc.alt = t > 12; rc.thr = t < 5 ? 1000 : t < 12 ? (hold = pilotThr(3.0)) : hold; rc.pos = t > 20;
+                            gpsBadSd = (t > 30 && t < 50) ? 2.0 : 0; gpsBadHacc = 2.4; },
+    [&](FILE* o) {
+      fprintf(o, "  giữ vị trí khi GPS kém (30–50 s): RMS %.2f m, xa nhất %.2f m; giật góc mục tiêu (3–20 Hz) %.2f°\n", holdPos.rms(), holdPos.mx, angJit);
+      return holdPos.mx < 4.0 && !Q.tipped;
+    }});
+
   if (argc < 2) { printf("Kịch bản:\n"); for (auto& s : S) printf("  %-16s %s\n", s.name, s.desc); return 0; }
   Scn* sc = nullptr; for (auto& s : S) if (!strcmp(s.name, argv[1])) sc = &s;
   if (!sc) { printf("không có kịch bản %s\n", argv[1]); return 2; }
   quiet = argc > 2 && !strcmp(argv[2], "-q");
+  if (getenv("SITL_SEED")) rng = 12345u + 7919u * (uint32_t)atoi(getenv("SITL_SEED"));   // chạy nhiều chuỗi nhiễu để so sánh công bằng
   for (int k = 0; k < 3; k++) wind[k] = sc->wind[k];
 
   // ---- khởi động như main.cpp ----
@@ -446,9 +483,12 @@ int main(int argc, char** argv) {
       size_t j = 0; while (j + 1 < H.size() && H[j + 1][0] <= tt) j++;
       auto& h = H[j]; n = h[1]; e = h[2]; d = h[3];
       static double drN = 0, drE = 0; drN += 0.02 * nrm() - drN * 0.01; drE += 0.02 * nrm() - drE * 0.01;   // GPS trôi chậm
-      gGps.lat = lat0 + (n + drN + gpsGlitchN + 0.15 * nrm()) / 111320.0; gGps.lon = lon0 + (e + drE + 0.15 * nrm()) / (111320.0 * cos(lat0 * M_PI / 180));
+      static double bwN = 0, bwE = 0;                                   // GPS kém: thêm trôi tương quan + nhiễu
+      if (gpsBadSd > 0) { bwN += gpsBadSd * 0.3 * nrm() - bwN * 0.1; bwE += gpsBadSd * 0.3 * nrm() - bwE * 0.1; } else bwN = bwE = 0;
+      double xN = 0, xE = 0; if (gpsBadSd > 0) { xN = bwN + gpsBadSd * 0.6 * nrm(); xE = bwE + gpsBadSd * 0.6 * nrm(); }   // không dùng số ngẫu nhiên khi tắt: giữ nguyên chuỗi nhiễu các kịch bản khác
+      gGps.lat = lat0 + (n + drN + gpsGlitchN + xN + 0.15 * nrm()) / 111320.0; gGps.lon = lon0 + (e + drE + xE + 0.15 * nrm()) / (111320.0 * cos(lat0 * M_PI / 180));
       gGps.alt = (float)(40 - d + 0.3 * nrm()); gGps.velN = (float)(h[4] + 0.05 * nrm()); gGps.velE = (float)(h[5] + 0.05 * nrm()); gGps.velD = (float)(h[6] + 0.08 * nrm());
-      gGps.fix = true; gGps.fixType = 3; gGps.sats = 15; gGps.hAcc = 0.9f; gGps.vAcc = 1.4f; gGps.sAcc = 0.25f; gGps.hdop = 0.9f;
+      gGps.fix = true; gGps.fixType = 3; gGps.sats = 15; gGps.hAcc = gpsBadSd > 0 ? (float)gpsBadHacc : 0.9f; gGps.vAcc = 1.4f; gGps.sAcc = 0.25f; gGps.hdop = 0.9f;
       gGps.velValid = true; gGps.pvtMs = millis(); gGps.seq = ++gseq; gGps.ok = true;
       gGps.speed = (float)hypot(h[4], h[5]);
       if (H.size() > 50) H.erase(H.begin(), H.begin() + 25);
@@ -466,6 +506,9 @@ int main(int argc, char** argv) {
     if (!air && wasAir && t > 15) { landedAt = t; if (firstTouch < 0) firstTouch = t; }
     wasAir = air;
     maxAlt = std::max(maxAlt, altOf());
+    if (!sitlFrozen.empty() && Q.ground && !wasAirHang && hangTdV == 0 && t > hangAt) hangTdV = prevVz;
+    wasAirHang = Q.ground; prevVz = Q.v[2];
+    if (!sitlFrozen.empty() && !Q.ground) { static bool p0 = false; if (!p0) { p0 = true; hangPos[0] = Q.p[0]; hangPos[1] = Q.p[1]; } double r_, p_, y_; Q.euler(r_, p_, y_); hangTilt = std::max(hangTilt, std::max(fabs(r_), fabs(p_)) * RAD_TO_DEG); }
     if (gFc.safetyAct == 2 && !battLandOn && !Q.ground) { battLandOn = true; battLandRef[0] = Q.p[0]; battLandRef[1] = Q.p[1]; }
     if (battLandOn && !Q.ground) battDrift = std::max(battDrift, hypot(Q.p[0] - battLandRef[0], Q.p[1] - battLandRef[1]));
     if (!strcmp(sc->name, "angle_steps")) { if (t > 14 && t < 30) holdAlt.mx = holdAlt.n++ ? std::min(holdAlt.mx, altOf()) : altOf(); }

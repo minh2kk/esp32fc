@@ -305,6 +305,12 @@
   X("x.2", u, 0, gFc.crashWhy) \
   X("x.3", u, 0, gFc.crashCount) \
   X("x.4", f, 0, gFc.thrNotchHz) \
+  X("ekf.0", f, 2, gFc.ekfPosSd) \
+  X("ekf.1", f, 2, gFc.ekfVelSd) \
+  X("ekf.2", f, 2, gFc.ekfAltSd) \
+  X("ekf.3", f, 2, gFc.ekfVzSd) \
+  X("ekf.4", f, 1, gFc.ekfNisGps) \
+  X("ekf.5", f, 1, gFc.ekfNisBaro) \
   X("flt.0", f, 0, gFc.gyroLpfHz) \
   X("flt.1", f, 0, gFc.dtermLpfHz) \
   X("flt.2", f, 0, gFc.rcHz) \

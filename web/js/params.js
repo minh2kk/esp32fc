@@ -65,7 +65,7 @@ function buildParamForms() {
   $("#angParams").innerHTML = paramRows(["ANG_P", "ANG_I", "ANG_I_MAX", "ANG_FF", "ANG_MAX", "ANG_RATE_MAX", "HZN_TRANS"]);
   $("#ahrsParams").innerHTML = paramRows(["AHRS_KP", "AHRS_KI", "AHRS_MAG_KP"]);
   $("#navParams").innerHTML = paramRows(["NAV_POS_P", "NAV_VEL_P", "NAV_VEL_I", "NAV_VEL_IMAX", "NAV_MAX_SPEED", "NAV_ACCEL", "NAV_MAX_BANK", "NAV_OUT_HZ", "NAV_STICK_DB",
-    "NAV_MIN_SATS", "NAV_MAX_HACC", "GPS_DELAY_MS", "NAV_EST_POS_W", "NAV_EST_VEL_W", "NAV_GLITCH_M"]);
+    "NAV_MIN_SATS", "NAV_MAX_HACC", "GPS_DELAY_MS", "EKF_ENABLE", "EKF_ACC_SD", "EKF_BIAS_SD", "EKF_GATE", "NAV_EST_POS_W", "NAV_EST_VEL_W", "NAV_GLITCH_M"]);
   $("#ledParams").innerHTML = paramRows(["LED_PIN", "LED_COUNT", "LED_BRIGHT", "LED_MODE", "LED_FX", "LED_FX_SPD", "LED_MAX_MA"]);
   $("#rfParams").innerHTML = paramRows(["RF_ENABLE", "RF_MAX", "RF_HOLD_ALT", "RF_W", "RF_TILT_MAX", "FLOW_ENABLE", "FLOW_QMIN", "FLOW_IGN_ST", "FLOW_MAX_ALT", "FLOW_VEL_W", "FLOW_DELAY_MS", "FLOW_MXX", "FLOW_MXY", "FLOW_MYX", "FLOW_MYY", "FLOW_CAL_UNIT", "MTF_BAUD", "MTF_HB"]);
   $("#rthParams").innerHTML = paramRows(["RTH_ALT", "RTH_BATT_ALT", "RTH_CLIMB_SPD", "RTH_CLIMB_FIRST", "RTH_SPEED", "RTH_MIN_DIST", "RTH_LOIT_T", "RTH_LAND_SPD", "RTH_LAND_SLOW", "RTH_SLOW_ALT", "RTH_YAW", "RTH_ABORT_M"]);

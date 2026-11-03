@@ -38,6 +38,7 @@ portMUX_TYPE ctrlMux  = portMUX_INITIALIZER_UNLOCKED;
 TaskHandle_t rateTask = nullptr;
 static TaskHandle_t attTask = nullptr, dynTask = nullptr;
 bool imuReady = false;
+volatile bool core0Owns = false;
 volatile uint32_t isrCount = 0;
 uint32_t odrHz = 3200;
 
@@ -67,6 +68,21 @@ volatile float atAmpNow = 0, atTpaAvg = 1;
 TaskHandle_t atTask = nullptr;
 
 // ------------------------------------------------------------------
+// ---- Bộ giám sát phần cứng (Task WDT) ----
+// Khi DISARM: chỉ cảnh báo, thời gian dài (ghi flash / OTA làm khựng cả 2 core vài giây là bình thường).
+// Khi ARM: 1,5 s, khởi động lại chip. Người dùng 0 (vòng rate) được nuôi bởi vòng rate HOẶC core 0 khi đang tiếp quản;
+// người dùng 1 (vòng attitude) bởi vòng attitude HOẶC core 1 khi đang tự giữ máy — chỉ khởi động lại khi cả 2 hỏng.
+static esp_task_wdt_user_handle_t wdtU[2] = {nullptr, nullptr};
+void wdtFeed(int who) { if (who >= 0 && who < 2 && wdtU[who]) esp_task_wdt_reset_user(wdtU[who]); }
+void wdtArm(bool armed) {
+  esp_task_wdt_config_t c = {};
+  c.timeout_ms = armed ? 1500 : 30000; c.idle_core_mask = 0; c.trigger_panic = armed;
+  if (esp_task_wdt_reconfigure(&c) != ESP_OK) esp_task_wdt_init(&c);
+  if (!wdtU[0]) esp_task_wdt_add_user("fc_rate", &wdtU[0]);
+  if (!wdtU[1]) esp_task_wdt_add_user("fc_att", &wdtU[1]);
+  wdtFeed(0); wdtFeed(1);
+}
+
 void begin() {
   odrHz = PRM(IMU_ODR) > 0.5f ? 3200 : 1600;
   imuReady = Icm45686::begin(odrHz, (uint8_t)PRM(GYRO_HW_LPF), (uint8_t)PRM(ACC_HW_LPF));

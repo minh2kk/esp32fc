@@ -7,7 +7,12 @@
 
 namespace Mis {
 
-inline float wrap180(float a) { while (a > 180) a -= 360; while (a < -180) a += 360; return a; }
+inline float wrap180(float a) {                 // không vòng lặp (xem flight_int.h); NaN / vô cực -> 0
+  if (!(a > -1e7f && a < 1e7f)) return 0.0f;
+  a -= 360.0f * floorf(a * (1.0f / 360.0f));
+  if (a >= 360.0f) a = 0.0f;
+  return a > 180.0f ? a - 360.0f : a;
+}
 
 constexpr int MAXWP = 32;
 struct Wp { double lat = 0, lon = 0; float alt = 10, holdS = 0; uint8_t act = 0; };   // act: 0 bay qua, 1 hạ cánh tại đây

@@ -185,7 +185,30 @@ void attitudeLoop(void*) {
     portENTER_CRITICAL(&shareMux);
     s = share; share = ImuShare();
     portEXIT_CRITICAL(&shareMux);
-    if (s.n == 0) continue;
+    // Core 1 (vòng rate) không gửi mẫu: bình thường chỉ là lệch nhịp 1 vòng; quá 30 ms khi đang bay = vòng rate treo.
+    // Core 0 tiếp quản: tự đọc IMU (vòng rate không còn dùng SPI), chạy bộ ổn định dự phòng 500 Hz, ghi motor và hạ
+    // cánh khẩn cấp (giữ vị trí GPS nếu có). Giữ quyền tới khi DISARM để 2 core không giành nhau.
+    static uint16_t noImuN = 0; static Pt2 tkAcc[3];
+    if (s.n == 0 && !core0Owns) {
+      if (++noImuN < 15 || !gFc.armed || !imuReady) continue;
+      core0Owns = true; gFc.c0Takeover = true; forceLand = true;
+      msgPush(2, "CORE 1 (vòng rate) không phản hồi — core 0 tiếp quản động cơ, HẠ CÁNH KHẨN CẤP");
+    }
+    if (s.n > 0) noImuN = 0;
+    if (core0Owns) {
+      int16_t a16[3], g16[3], t16;
+      if (!Icm45686::read(a16, g16, t16)) continue;
+      constexpr float GK = 1.0f / Icm45686::GYRO_LSB_PER_DPS, AK = 1.0f / Icm45686::ACC_LSB_PER_G;
+      int rot = (int)PRM(IMU_ALIGN); bool flip = PRM(IMU_FLIP) > 0.5f;
+      Vec3 gr = align(Vec3{g16[0] * GK, g16[1] * GK, g16[2] * GK}, rot, flip), ar = align(Vec3{a16[0] * AK, a16[1] * AK, a16[2] * AK}, rot, flip);
+      Vec3 ac{ (ar.x - PRM(ACC_OFS_X)) * PRM(ACC_SCL_X), (ar.y - PRM(ACC_OFS_Y)) * PRM(ACC_SCL_Y), (ar.z - PRM(ACC_OFS_Z)) * PRM(ACC_SCL_Z) };
+      s.gSum = Vec3{gr.x - gyroBias.x, gr.y - gyroBias.y, gr.z - gyroBias.z};
+      s.aSum = Vec3{tkAcc[0].apply(ac.x, PRM(ACC_LPF_HZ), dtWall), tkAcc[1].apply(ac.y, PRM(ACC_LPF_HZ), dtWall), tkAcc[2].apply(ac.z, PRM(ACC_LPF_HZ), dtWall)};
+      s.dtSum = dtWall; s.n = 1;
+      gImu.gyro = s.gSum; gImu.acc = s.aSum; gImu.samples++;
+      wdtFeed(0);                                  // core 0 đang thay vòng rate
+    }
+    if ((cfgCounter & 15) == 0) wdtFeed(1);
     float dt = s.dtSum;
     Vec3 g{ s.gSum.x / s.n, s.gSum.y / s.n, s.gSum.z / s.n };
     Vec3 a{ s.aSum.x / s.n, s.aSum.y / s.n, s.aSum.z / s.n };
@@ -304,7 +327,9 @@ void attitudeLoop(void*) {
       ec.w = PRM(ALT_EST_W);
       ec.baroIir = PRM(BARO_IIR) >= 16 ? 16 : PRM(BARO_IIR) >= 8 ? 8 : PRM(BARO_IIR) >= 4 ? 4 : PRM(BARO_IIR) >= 2 ? 2 : 1;
       ec.baroDt = gBaro.dtAvg;
+      altE.kfConfig(PRM(EKF_ENABLE) > 0.5f, PRM(EKF_ACC_SD), PRM(EKF_BIAS_SD), PRM(EKF_GATE));
       altE.predict(ec, constrain(accUp, -20.0f, 20.0f), dt);
+      gFc.ekfAltSd = altE.altSd(); gFc.ekfVzSd = altE.vzSd(); gFc.ekfNisBaro = altE.nisBaro;
       // Đứng yên trên đất (chưa ARM, hoặc AUTO đang tăng ga nhưng ga chưa đủ nhấc): vận tốc đứng chắc chắn = 0
       // -> kéo vz về 0, học bias accel. Lúc cất cánh vận tốc/độ cao không bị trôi.
       {
@@ -348,7 +373,7 @@ void attitudeLoop(void*) {
         uint32_t prev = lastPvt; lastPvt = gGps.pvtMs;
         float dtg = (gGps.pvtMs - prev) * 1e-3f;
         if (prev && dtg < 0.5f && PRM(ALT_GPS_VZ) > 0.01f && gGps.fix && gGps.velValid && gGps.sats >= 8 && gGps.sAcc < 0.6f)
-          altE.gpsVz(-gGps.velD, dtg, PRM(ALT_GPS_VZ), PRM(GPS_DELAY_MS) * 1e-3f);
+          altE.gpsVz(-gGps.velD, dtg, PRM(ALT_GPS_VZ), PRM(GPS_DELAY_MS) * 1e-3f, gGps.sAcc);
       }
       // ---- ToF: độ cao so với mặt đất (accel + ToF 100 Hz), quy về phương thẳng đứng theo góc nghiêng ----
       rfE.predict(constrain(accUp, -20.0f, 20.0f), dt);
@@ -432,7 +457,9 @@ void attitudeLoop(void*) {
       float cd, sd; declCS(cd, sd);
       float aN = aMagN * cd - aMagE * sd, aE = aMagN * sd + aMagE * cd;     // xoay sang bắc thật
       static bool flowGood = false;
+      navE.kfConfig(PRM(EKF_ENABLE) > 0.5f, PRM(EKF_ACC_SD), PRM(EKF_BIAS_SD));
       if (magGood || flowGood) navE.predict(aN, aE, dt); else navE.invalidate();
+      gFc.ekfPosSd = navE.valid ? navE.posSd() : -1; gFc.ekfVelSd = navE.valid ? navE.velSd() : -1; gFc.ekfNisGps = navE.nisPos;
 
       // ---- Optical flow: bù xoay bằng gyro (đúng đoạn thời gian của mẫu flow) -> vận tốc thân -> bắc/đông ----
       gyroH.push(g.x * DEG_TO_RAD, -g.y * DEG_TO_RAD);          // roll rate, pitch rate (rad/s, quy ước hàng không)
@@ -544,6 +571,8 @@ void attitudeLoop(void*) {
           ec.delayS = PRM(GPS_DELAY_MS) * 1e-3f; ec.wPos = PRM(NAV_EST_POS_W); ec.wVel = PRM(NAV_EST_VEL_W); ec.glitchM = PRM(NAV_GLITCH_M);
           float w = constrain(1.5f / fmaxf(gs.hAcc, 0.1f), 0.3f, 1.0f);
           if (!gs.velValid) ec.wVel *= 0.3f;                        // NMEA: vận tốc kém tin cậy
+          // Kalman: độ tin lấy từ sai số GPS tự báo (UBX hAcc / sAcc); NMEA không có sAcc -> coi vận tốc kém (1 m/s)
+          ec.posSd = constrain(gs.hAcc, 0.5f, 30.0f); ec.velSd = gs.velValid ? constrain(gs.sAcc, 0.15f, 5.0f) : 1.0f; ec.gate = PRM(EKF_GATE);
           bool wasValid = navE.valid;
           if (!navE.correct(ec, pn, pe, gs.velN, gs.velE, dtg, w)) {
             static uint32_t lastG = 0;
@@ -665,6 +694,7 @@ void attitudeLoop(void*) {
         armYaw = gAtt.yaw; navMode = 0; misLand = false; navNeedOff = (box & AUTONAV) != 0; misVer = 0xFFFF;
         flowHomeSet = navE.valid; flowHome[0] = navE.pos[0]; flowHome[1] = navE.pos[1];   // home theo flow (trong nhà, không GPS)
         msgPush(0, "ARMED (%s%s)", modeName(mode), wantAlt ? " + ALTHOLD" : "");
+        wdtArm(true);
         if (autoSwPrev) msgPush(1, "AUTO đang bật — gạt AUTO xuống rồi lên để tự cất cánh");
       } else if (armSw && armSwitchSeenLow) {
         armSwitchSeenLow = false;
@@ -702,6 +732,9 @@ void attitudeLoop(void*) {
       landDisarmReq = false;
       if (!gFc.armed) {
         msgPush(0, "DISARMED");
+        wdtArm(false);
+        if (core0Owns) { float z[4] = {0, 0, 0, 0}; Motors::write(z, false); memcpy(gFc.motor, z, sizeof(z)); }
+        core0Owns = false; gFc.c0Takeover = false;
         // Lưu ga treo đã học
         if (hover.learned && PRM(ALT_HOVER_LRN) > 0.5f && fabsf(hover.est - PRM(ALT_HOVER)) > 0.01f) {
           paramSet(PRM_ALT_HOVER, hover.est); paramsSave();
@@ -830,6 +863,7 @@ void attitudeLoop(void*) {
       if (autoRth && !fsLanding && (fabsf(sR) > 0.3f || fabsf(sP) > 0.3f || fabsf(sY) > 0.3f)) { autoRth = false; msgPush(1, "Phi công hủy RTH tự động"); }
       forceLandOvT = (forceLand && thrStick > 0.85f) ? forceLandOvT + dtWall : 0;
       if (forceLandOvT > 1.0f) { forceLand = false; forceLandOvT = 0; msgPush(1, "Phi công hủy hạ cánh tự động (ga > 85%%)"); }
+      if (core0Owns) forceLand = true;                 // vòng rate đã treo: chỉ hạ cánh, không cho hủy
       if (!gFc.armed) autoRth = forceLand = false;
       gFc.safetyAct = autoRth ? 1 : forceLand ? 2 : 0;
     }
@@ -1281,6 +1315,19 @@ void attitudeLoop(void*) {
     portENTER_CRITICAL(&ctrlMux);
     ctrl = c;
     portEXIT_CRITICAL(&ctrlMux);
+    // ---- Core 1 treo: bộ ổn định dự phòng 500 Hz chạy ngay tại đây, ghi thẳng ra motor ----
+    if (core0Owns) {
+      static Pid::RateController bk; static Pid::RateConfig bc; static uint8_t bkSat = 0;
+      if ((cfgCounter & 31) == 1 || bc.fs != 500.0f) { loadRateConfig(bc); bc.fs = 500.0f; bc.rcSmoothHz = 60.0f; }
+      float rate[3] = { g.x, -g.y, -g.z }, out[3];
+      bk.update(bc, c.rateSp, rate, c.throttle, c.resetI || !c.armed, bkSat, fmaxf(dtWall, 0.001f), out);
+      if (!c.pidOn) out[0] = out[1] = out[2] = 0;
+      Mix::Out mo; float mot[4], comp;
+      mixCtrl(c, out, mo, mot, comp);
+      bkSat = c.pidOn ? mo.sat : 0;
+      if (gFc.armed) Motors::write(mot, true); else { for (auto& v : mot) v = 0; Motors::write(mot, false); }
+      memcpy(gFc.motor, mot, sizeof(mot));
+    }
 
     pmark(pcur);
     uint32_t us = micros() - t0;

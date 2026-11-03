@@ -152,6 +152,10 @@ struct FcData {
   float thrStick = 0;           // cần ga 0..1 (cho blackbox)
   uint8_t crashWhy = 0; uint32_t crashCount = 0;   // va chạm gần nhất: 1 va mạnh, 2 lật ngửa, 3 mất bám lệnh
   float battRemainS = -1;       // ước lượng thời gian bay còn lại tới BATT_CRIT (s), -1 = chưa biết
+  float ekfPosSd = -1, ekfVelSd = -1, ekfAltSd = -1, ekfVzSd = -1;   // độ lệch chuẩn ước lượng (Kalman), -1 = tắt
+  float ekfNisGps = 0, ekfNisBaro = 0;                              // NIS gần nhất (~1 bình thường)
+  bool c1Backup = false;        // core 1 đang tự giữ máy vì core 0 không phản hồi
+  bool c0Takeover = false;      // core 0 đã tiếp quản động cơ vì core 1 (vòng rate) treo
   float gyroLpfHz = 0, dtermLpfHz = 0;   // tần số cắt lọc gyro / D-term đang dùng (động theo ga nếu bật)
   float rcHz = 0;               // số gói RC / giây đo được (làm mượt RC tự động)
   float rcSmoothHz = 0;         // tần số làm mượt setpoint đang dùng

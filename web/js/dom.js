@@ -45,6 +45,9 @@ function updateDom() {
     $("#nVel").textContent = `${fx(Math.hypot(T.nav[3], T.nav[4]), 2)} m/s`;
     $("#nErr").textContent = (f & 32) ? `${fx(Math.hypot(T.nav[5] - T.nav[1], T.nav[6] - T.nav[2]), 2)} m` : "—";
     $("#nGl").textContent = T.nav[10];
+    const k = T.ekf;
+    $("#nEkf").textContent = !k ? "—" : k[2] < 0 ? "bộ lọc bù (EKF_ENABLE = 0)" :
+      `vị trí ±${k[0] >= 0 ? fx(k[0], 2) + " m" : "—"} · vận tốc ±${k[1] >= 0 ? fx(k[1], 2) : "—"} m/s · độ cao ±${fx(k[2], 2)} m · khớp GPS ${fx(k[4], 1)}, baro ${fx(k[5], 1)}`;
     if (T.rth) {
       const [st, why, ta, byFs] = T.rth;
       $("#nRth").textContent = st >= 1 && st <= 4 ? `${RTH_ST[st]} · độ cao bay về ${fx(ta, 0)} m${byFs ? " · do failsafe" : ""}`
