@@ -43,7 +43,8 @@ struct CrashDetector {
     if (sideT > holdS) { why = 4; sideT = 0; return true; }
     return false;
   }
-  bool update(const CrashConfig& c, float accG, float gyroDps, float tiltDeg, float spErr, bool acro, bool airborne, float dt) {
+  // motAvg: trung bình 4 motor (0..1)
+  bool update(const CrashConfig& c, float accG, float gyroDps, float tiltDeg, float spErr, bool acro, bool airborne, float dt, float motAvg = 0.5f) {
     if (!airborne) { reset(); return false; }
     // 1) va chạm: gia tốc vượt ngưỡng, trong 1,5 s sau đó máy nằm im (gyro < 30 dps, |a| ~ 1 g) liên tục 0,3 s
     if (accG > c.impactG) { impactT = 0; calmT = 0; }
@@ -59,7 +60,10 @@ struct CrashDetector {
     upT = up ? upT + dt : 0;
     if (upT > (acro ? 2.0f * c.upsideS : c.upsideS)) { why = 2; return true; }
     // 3) mất bám lệnh: sai lệch lớn mà máy gần như không quay (cánh gãy, kẹt trong cành cây, motor không chạy)
-    bool trk = spErr > c.trackDps && gyroDps < 0.3f * spErr;
+    // Không tính khi cả 4 motor đều gần tối đa (trung bình > 0,8): máy THIẾU LỰC ĐẨY (pin kiệt, quá tải, gió) chứ không
+    // phải gãy cánh / kẹt cành — gãy cánh thì một motor 100 % còn các motor khác thấp. Tắt motor lúc đó = rơi tự do
+    // (04/11/2026: nghi pin kiệt cuối chuyến làm máy nghiêng không gỡ được -> bị tắt motor giữa trời).
+    bool trk = spErr > c.trackDps && gyroDps < 0.3f * spErr && motAvg < 0.8f;
     trkT = trk ? trkT + dt : 0;
     if (trkT > c.trackS) { why = 3; return true; }
     return false;

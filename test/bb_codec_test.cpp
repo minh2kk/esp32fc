@@ -12,7 +12,7 @@
 #include <vector>
 #include <string>
 
-size_t gTestPsram = 0; esp_partition_t gTestPart = {0}; std::vector<uint8_t> gTestFlash; int gTestErases = 0; int gTestMaps = 0;
+size_t gTestPsram = 0; esp_partition_t gTestPart = {0}; std::vector<uint8_t> gTestFlash; int gTestErases = 0; int gTestMaps = 0; long gTestCutOps = -1;
 FcData gFc; ImuData gImu; AttData gAtt; BaroData gBaro; MagData gMag; GpsData gGps; RangeFlowData gRf; RcData gRc;
 BattData gBatt; CalData gCal; MotorTest gMotorTest; portMUX_TYPE gRcMux, gGpsMux, gRfMux;
 static bool quiet = false;
@@ -92,6 +92,19 @@ int main(int argc, char** argv) {
   ok = Blackbox::saveNow(err); printf("  Lưu tay lần 2 (không có gì mới): %s — %s\n", ok ? "ok?" : "từ chối đúng", err.c_str());
   printf("6) Tắt nguồn lần nữa rồi đọc lại\n");
   Blackbox::testReboot(); download(1, "f6_flash_reboot.bbl");
+  printf("8) Chuyến 9 dài (7000 khung = 4,4 s, phần cuối 1,5 s lưu trước thành bản ghi riêng) -> web nối lại 1 phiên\n");
+  Blackbox::testTail(1.5f); P[PRM_BB_SAVE] = 1;
+  flight(9, 7000); save(); download(1, "f7_flash_split.bbl");
+  printf("9) Chuyến 10: rút pin khi đang ghi PHẦN CUỐI (sau 15 lần ghi/xóa) -> còn phần cuối ghi dở\n");
+  flight(10, 7000); gTestCutOps = 15; save(); gTestCutOps = -1;
+  quiet = true; Blackbox::testReboot(); quiet = false; download(1, "f8_cut_tail.bbl");
+  printf("10) Chuyến 11: rút pin khi đang ghi PHẦN ĐẦU -> phần cuối đủ, phần đầu dở\n");
+  flight(11, 7000); gTestCutOps = 60; save(); gTestCutOps = -1;
+  quiet = true; Blackbox::testReboot(); quiet = false; download(1, "f9_cut_head.bbl");
+  {
+    Blackbox::Status s; Blackbox::status(s);
+    printf("   bản ghi dở trên flash: %u\n", (unsigned)s.partial);
+  }
   fclose(expF);
   // 7) Bản ghi định dạng cũ (BBX2) trên flash: phải đọc được sau khi nạp firmware mới
   gTestFlash.assign(gTestPart.size, 0xFF);

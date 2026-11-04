@@ -1,6 +1,6 @@
 #pragma once
 // Blackbox: ghi dữ liệu bay tốc độ cao vào PSRAM (vòng tròn, nén delta + varint),
-// tự lưu sang phân vùng flash 8 MB sau khi DISARM, tải về qua web (/bb?src=ram|flash).
+// tự lưu sang phân vùng flash ~8 MB sau khi DISARM (phần cuối chuyến trước, rút pin giữa chừng vẫn giữ phần đã ghi), tải về qua web (/bb?src=ram|flash).
 #include <Arduino.h>
 
 namespace Blackbox {
@@ -55,15 +55,18 @@ uint32_t qDropped();
 // ---- core 0 ----
 void loop();                    // gọi từ task hệ thống: kích hoạt lưu flash sau khi disarm
 bool busy();                    // đang lưu flash (chặn arm)
+uint8_t savePercent();          // tiến độ lưu 0..100
+bool takeSaveDone();            // vừa lưu xong (đọc một lần) — còi báo đã rút pin được
 void abortSave();
 bool erase(String& err);
 bool saveNow(String& err);
 #ifdef BB_HOST_TEST
 void testDoSave();
+void testTail(float s);
 void testReboot();
 #endif
 
-struct Status { uint8_t state; uint32_t used, cap, saved, savePct, frames; float seconds, savedSec; uint32_t flights, unsaved; };
+struct Status { uint8_t state; uint32_t used, cap, saved, savePct, frames; float seconds, savedSec; uint32_t flights, unsaved, partial; };
 void status(Status& s);         // state: 0 tắt, 1 sẵn sàng, 2 đang ghi, 3 đang lưu flash
 
 // ---- tải về ----

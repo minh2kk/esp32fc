@@ -100,12 +100,22 @@ static FC_HOT void emit(const uint8_t* p, uint32_t n) {
 // ---------------- Flash: vòng nhiều bản ghi ----------------
 // Trước 18/10/2026: flash chỉ có 1 ô; mỗi lần DISARM xóa sạch rồi ghi lại toàn bộ RAM -> sau khi tắt nguồn, chuyến bay
 // mới xóa mất các chuyến trước. Bây giờ phân vùng ~8 MB là vòng các khối 64 KB; mỗi lần lưu chỉ ghi PHẦN MỚI (từ chỗ
-// đã lưu lần trước) thành một bản ghi; bản cũ nhất chỉ bị xóa khi hết chỗ. Header ghi SAU CÙNG nên mất điện giữa
-// chừng chỉ mất bản đang ghi. Bản ghi định dạng cũ (BBX2, một ô ở đầu phân vùng) vẫn đọc được như một bản ghi.
+// đã lưu lần trước) thành bản ghi; bản cũ nhất chỉ bị xóa khi hết chỗ. Bản ghi định dạng cũ (BBX2, BBR3) vẫn đọc được.
+//
+// Sửa 04/11/2026 — log mất vì rút pin khi đang lưu: trước đây lưu = xóa HẾT các khối cần dùng rồi mới ghi, header ghi
+// SAU CÙNG; chuyến 90 s (~6 MB) mất ~30 s, rút pin trước đó là mất trắng. Bây giờ (bản ghi BBR4):
+//   - header ghi ĐẦU TIÊN, mỗi khối 64 KB chỉ được xóa ngay trước khi ghi vào nó, 1 byte tiến độ / khối (FF chưa xóa,
+//     0F đã xóa đang ghi, 00 ghi xong) -> mất điện lúc nào thì phần đã ghi tới lúc đó vẫn đọc được;
+//   - PHẦN CUỐI chuyến (TAIL_S giây, đoạn quan trọng nhất khi có sự cố) ghi TRƯỚC thành một bản ghi riêng (~3–4 s),
+//     phần đầu ghi sau. Số thứ tự đặt sao cho khi tải về vẫn theo đúng thời gian; trang web nối hai phần lại.
+// Khối 64 KB CUỐI phân vùng dành cho bộ ghi chuyến bay nhẹ (flightrec.cpp).
 static const esp_partition_t* part = nullptr;
-static constexpr uint32_t BLK = 0x10000, RMAGIC = 0x33524242 /* "BBR3" */, LEGACY = 0x32584242 /* "BBX2" */;
-struct RecHdr { uint32_t magic, seq, len, crc, logHz, frames, rsv, hcrc; };        // 32 byte đầu khối
-struct Rec { uint32_t blk, data, len, seq, logHz, frames; };
+static constexpr uint32_t BLK = 0x10000, RMAGIC = 0x33524242 /* "BBR3" */, RMAGIC4 = 0x34524242 /* "BBR4" */,
+                          LEGACY = 0x32584242 /* "BBX2" */;
+static float TAIL_S = 12.0f;                    // giây cuối chuyến lưu trước (test PC đặt ngắn hơn)
+struct RecHdr { uint32_t magic, seq, len, crc, logHz, frames, done, hcrc; };        // 32 byte đầu khối
+static constexpr uint32_t PROG = 128, HDR4 = sizeof(RecHdr) + PROG;              // BBR4: header + byte tiến độ
+struct Rec { uint32_t blk, data, len, seq, logHz, frames; bool partial; };
 static constexpr int RMAX = 128;
 static Rec recs[RMAX];                          // theo seq tăng dần (cũ -> mới)
 static int recN = 0;
@@ -113,11 +123,13 @@ static uint32_t nBlk = 0, nextSeq = 1, wBlk = 0;
 static uint32_t savedHead = 0;                  // dữ liệu RAM trước vị trí này đã nằm trong flash
 static volatile bool pendingSave = false, forceSave = false, saving = false, abortReq = false;
 static volatile uint32_t savePct = 0;
+static volatile bool saveDone = false;          // vừa lưu xong (còi / LED báo đã rút pin được)
 static TaskHandle_t saveTaskH = nullptr;
 
 static uint32_t ringSize() { return nBlk * BLK; }
 static uint32_t recBlocks(const Rec& r) { return (r.data - r.blk * BLK + r.len + BLK - 1) / BLK; }
-static uint32_t hdrCrc(const RecHdr& h) { return esp_rom_crc32_le(0, (const uint8_t*)&h, offsetof(RecHdr, hcrc)); }
+static uint32_t hdrCrc3(const RecHdr& h) { return esp_rom_crc32_le(0, (const uint8_t*)&h, offsetof(RecHdr, hcrc)); }
+static uint32_t hdrCrc4(const RecHdr& h) { uint32_t w[4] = {h.magic, h.seq, h.len, h.logHz}; return esp_rom_crc32_le(0, (const uint8_t*)w, sizeof(w)); }
 static bool flashRead(uint32_t off, void* dst, uint32_t n) {     // đọc có quay vòng
   uint32_t R = ringSize(); off %= R;
   uint32_t first = n < R - off ? n : R - off;
@@ -139,16 +151,43 @@ static void invalidate(const Rec& r) {          // ghi 0 lên magic (flash chỉ
   uint32_t z = 0; esp_partition_write(part, r.blk * BLK, &z, 4);
 }
 static void dropRec(int i) { for (int k = i; k < recN - 1; k++) recs[k] = recs[k + 1]; recN--; }
+// Bản ghi BBR4 chưa có cờ "xong" (mất điện / dừng giữa lúc lưu): độ dài phần đã ghi được, theo byte tiến độ.
+static uint32_t partialLen(uint32_t b, uint32_t planned) {
+  uint8_t pg[PROG];
+  if (esp_partition_read(part, b * BLK + sizeof(RecHdr), pg, PROG) != ESP_OK) return 0;
+  uint32_t nb = (HDR4 + planned + BLK - 1) / BLK; if (nb > PROG) nb = PROG;
+  uint32_t j = 0; while (j < nb && pg[j] == 0x00) j++;
+  if (j == nb) return planned;
+  uint32_t lo = j == 0 ? HDR4 : 0, endRel = j * BLK + lo;
+  if (pg[j] == 0x0F) {                          // khối j đã xóa, ghi dở: byte cuối khác 0xFF
+    const uint32_t abs = ((b + j) % nBlk) * BLK;
+    uint8_t t[256];
+    for (int32_t o = BLK - sizeof(t); o >= (int32_t)(lo & ~255u); o -= sizeof(t)) {
+      if (esp_partition_read(part, abs + o, t, sizeof(t)) != ESP_OK) break;
+      int i = sizeof(t) - 1; while (i >= 0 && t[i] == 0xFF) i--;
+      if (i >= 0) { uint32_t e = j * BLK + o + i + 1; if (e > endRel) endRel = e; break; }
+    }
+  }
+  return endRel > HDR4 ? std::min(endRel - HDR4, planned) : 0;
+}
 static void flashScan() {
-  recN = 0; nBlk = part ? (uint32_t)(part->size / BLK) : 0;
+  recN = 0;
+  // khối cuối dành cho bộ ghi chuyến bay nhẹ
+  uint32_t total = part ? (uint32_t)(part->size / BLK) : 0;
+  nBlk = total > 3 ? total - 1 : 0;
   if (nBlk < 2) { nBlk = 0; return; }
   for (uint32_t b = 0; b < nBlk && recN < RMAX; b++) {
     RecHdr h;
     if (esp_partition_read(part, b * BLK, &h, sizeof(h)) != ESP_OK) continue;
-    if (h.magic == RMAGIC && h.hcrc == hdrCrc(h) && h.len > 0 && h.len <= ringSize() - BLK)
-      recs[recN++] = Rec{b, b * BLK + (uint32_t)sizeof(RecHdr), h.len, h.seq, h.logHz, h.frames};
-    else if (b == 0 && h.magic == LEGACY && h.seq > 0 && h.seq <= ringSize() - 4096)
-      recs[recN++] = Rec{0, 4096, h.seq, 0, h.crc, h.logHz};   // định dạng cũ: {magic, len, crc, logHz, frames}
+    if (h.magic == RMAGIC4 && h.hcrc == hdrCrc4(h) && h.len > 0 && h.len <= ringSize() - BLK) {
+      bool partial = h.done != 0;
+      uint32_t len = partial ? partialLen(b, h.len) : h.len;
+      if (len >= 64) recs[recN++] = Rec{b, b * BLK + HDR4, len, h.seq, h.logHz, partial ? len / 45 : h.frames, partial};
+    } else if (h.magic == RMAGIC && h.hcrc == hdrCrc3(h) && h.len > 0 && h.len <= ringSize() - BLK) {
+      Rec r{b, b * BLK + (uint32_t)sizeof(RecHdr), h.len, h.seq, h.logHz, h.frames, false};
+      if (b + recBlocks(r) <= nBlk) recs[recN++] = r;   // bản ghi cũ quay vòng qua khối cuối (vùng cũ lớn hơn 1 khối): bỏ
+    } else if (b == 0 && h.magic == LEGACY && h.seq > 0 && h.seq <= ringSize() - 4096)
+      recs[recN++] = Rec{0, 4096, h.seq, 0, h.crc, h.logHz, false};   // định dạng cũ: {magic, len, crc, logHz, frames}
   }
   std::sort(recs, recs + recN, [](const Rec& a, const Rec& b) { return a.seq < b.seq; });
   // Bỏ bản cũ bị bản mới hơn đè lên (mất điện giữa lúc ghi)
@@ -193,9 +232,9 @@ void begin() {
   }
   part = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_SPIFFS, nullptr);
   flashScan();
-  uint32_t tot = 0; for (int i = 0; i < recN; i++) tot += recs[i].len;
-  if (cap) msgPush(0, "Blackbox: %u KB PSRAM, flash %u KB — %d chuyến đã lưu (%u KB)", (unsigned)(cap >> 10),
-                   (unsigned)(ringSize() >> 10), recN, (unsigned)(tot >> 10));
+  uint32_t tot = 0; int part_ = 0; for (int i = 0; i < recN; i++) { tot += recs[i].len; part_ += recs[i].partial; }
+  if (cap) msgPush(0, "Blackbox: %u KB PSRAM, flash %u KB — %d bản ghi (%u KB)%s", (unsigned)(cap >> 10),
+                   (unsigned)(ringSize() >> 10), recN, (unsigned)(tot >> 10), part_ ? ", có bản lưu dở (rút pin khi đang lưu) — vẫn đọc được phần đã ghi" : "");
   else msgPush(2, "Blackbox: không cấp phát được PSRAM");
 }
 
@@ -294,66 +333,100 @@ static uint32_t synthS(uint32_t start) {
 }
 
 // ---------------- Lưu flash (task ưu tiên thấp, core 0) ----------------
+// Ghi một bản ghi BBR4 (dữ liệu = pre[0..preLen) + RAM[start, start+body)) vào các khối từ b0. Header + byte tiến độ
+// ghi trước, mỗi khối xóa ngay trước khi dùng, CRC / số khung / cờ xong ghi cuối cùng (các ô đó để 0xFF từ đầu).
+static bool writeRec(uint32_t b0, uint32_t seq, const uint8_t* pre, uint32_t preLen, uint32_t start, uint32_t body,
+                     uint32_t pctLo, uint32_t pctHi) {
+  const uint32_t len = preLen + body, nb = (HDR4 + len + BLK - 1) / BLK, a0 = b0 * BLK;
+  auto prog = [&](uint32_t j, uint8_t v) { return esp_partition_write(part, a0 + sizeof(RecHdr) + j, &v, 1) == ESP_OK; };
+  if (esp_partition_erase_range(part, a0, BLK) != ESP_OK) return false;
+  RecHdr h; memset(&h, 0xFF, sizeof(h));
+  h.magic = RMAGIC4; h.seq = seq; h.len = len; h.logHz = logHz; h.hcrc = hdrCrc4(h);
+  if (esp_partition_write(part, a0, &h, sizeof(h)) != ESP_OK || !prog(0, 0x0F)) return false;
+  static uint8_t tmp[4096];
+  uint32_t erased = 1, done = 0, crc = 0, o = 0;
+  bool ok = true;
+  while (o < len && ok) {
+    if (abortReq) return false;
+    uint32_t n = len - o < sizeof(tmp) ? len - o : sizeof(tmp);
+    if (o < preLen) { if (n > preLen - o) n = preLen - o; memcpy(tmp, pre + o, n); }
+    else ramCopy(start + (o - preLen), tmp, n);
+    const uint32_t need = (HDR4 + o + n + BLK - 1) / BLK;
+    while (erased < need && ok) {
+      ok = esp_partition_erase_range(part, ((b0 + erased) % nBlk) * BLK, BLK) == ESP_OK && prog(erased, 0x0F);
+      erased++;
+      vTaskDelay(1);
+    }
+    if (!ok) break;
+    crc = esp_rom_crc32_le(crc, tmp, n);
+    ok = flashWrite(a0 + HDR4 + o, tmp, n);
+    o += n;
+    while (ok && done < nb && HDR4 + o >= (done + 1) * BLK) ok = prog(done++, 0x00);
+    savePct = pctLo + (uint64_t)o * (pctHi - pctLo) / len;
+    if ((o & 0xFFFF) == 0) vTaskDelay(1);
+  }
+  while (ok && done < nb) ok = prog(done++, 0x00);
+  if (!ok) return false;
+  float bpf = frames ? (float)head / frames : 45.0f;
+  uint32_t fr = (uint32_t)(len / bpf), z = 0;
+  return esp_partition_write(part, a0 + offsetof(RecHdr, crc), &crc, 4) == ESP_OK &&
+         esp_partition_write(part, a0 + offsetof(RecHdr, frames), &fr, 4) == ESP_OK &&
+         esp_partition_write(part, a0 + offsetof(RecHdr, done), &z, 4) == ESP_OK;   // cờ xong: ghi cuối
+}
+
 static void doSave() {
   uint32_t start, end;
   if (!part || !nBlk || !ramRange(savedHead, start, end)) { saving = false; return; }
-  const uint32_t room = ringSize() - BLK - sizeof(RecHdr);   // chừa 1 khối: không đè chính bản đang ghi
-  if (end - start + sizeof(sbuf) > room) {                    // quá dài: lấy phần mới nhất, bắt đầu ở khung 'K'
-    uint32_t lo = end - (room - sizeof(sbuf)), n = kfN < KF_CAP ? kfN : KF_CAP;
-    for (uint32_t i = kfN - n; i < kfN; i++) { uint32_t o = kf[i % KF_CAP]; if (o >= lo) { start = o; break; } }
+  const uint32_t room = (nBlk - 3) * BLK - 2 * (HDR4 + sizeof(sbuf));   // 2 bản ghi + làm tròn khối, chừa 1 khối
+  const uint32_t nK = kfN < KF_CAP ? kfN : KF_CAP;
+  if (end - start > room) {                                    // quá dài: lấy phần mới nhất, bắt đầu ở khung 'K'
+    uint32_t lo = end - room;
+    for (uint32_t i = kfN - nK; i < kfN; i++) { uint32_t o = kf[i % KF_CAP]; if (o >= lo) { start = o; break; } }
   }
-  const uint32_t preLen = synthS(start), body = end - start, len = preLen + body;
-  const uint32_t nb = (sizeof(RecHdr) + len + BLK - 1) / BLK;
-  saving = true; abortReq = false; savePct = 0;
+  // Điểm tách: khung 'K' đầu tiên trong TAIL_S giây cuối. Ngắn thì một bản ghi.
+  const float bpf = frames ? (float)head / frames : 45.0f;
+  const uint32_t tailB = (uint32_t)(TAIL_S * (logHz ? logHz : 800) * bpf);
+  uint32_t split = start;
+  if (end - start > tailB + tailB / 2)
+    for (uint32_t i = kfN - nK; i < kfN; i++) { uint32_t o = kf[i % KF_CAP]; if (o >= end - tailB && o > start) { split = o; break; } }
+  const uint32_t lenA = split > start ? synthS(start) + (split - start) : 0;
+  const uint32_t nbA = lenA ? (HDR4 + lenA + BLK - 1) / BLK : 0;
+  const uint32_t preB = synthS(split), lenB = preB + (end - split), nbB = (HDR4 + lenB + BLK - 1) / BLK;
+  saving = true; abortReq = false; savePct = 0; saveDone = false;
   dlStop();                                       // đang tải log flash dở: dừng, bỏ ánh xạ trước khi xóa / ghi flash
   uint32_t t0 = millis();
   // Giải phóng chỗ: chỉ bản ghi cũ nằm trên các khối sắp dùng bị vô hiệu
   int dropped = 0;
   for (int i = 0; i < recN; ) {
-    if (overlaps(recs[i], wBlk, nb)) { invalidate(recs[i]); dropRec(i); dropped++; }
+    if (overlaps(recs[i], wBlk, nbA + nbB)) { invalidate(recs[i]); dropRec(i); dropped++; }
     else i++;
   }
-  bool ok = true;
-  for (uint32_t b = 0; b < nb && ok; b++) {
-    if (abortReq) { ok = false; break; }
-    ok = esp_partition_erase_range(part, ((wBlk + b) % nBlk) * BLK, BLK) == ESP_OK;
-    savePct = (b + 1) * 40 / nb;
-    vTaskDelay(2);
+  const uint32_t seqA = nextSeq, seqB = nextSeq + (nbA ? 1 : 0), w0 = wBlk;
+  // 1) phần cuối chuyến trước (đặt sau vùng của phần đầu để thứ tự trên flash vẫn theo thời gian)
+  synthS(split);
+  bool okB = writeRec((w0 + nbA) % nBlk, seqB, sbuf, preB, split, end - split, 0, nbA ? 35 : 100);
+  float tB = (millis() - t0) / 1000.0f;
+  bool okA = true;
+  if (okB && nbA) {                               // 2) phần đầu
+    uint32_t preA = synthS(start);
+    okA = writeRec(w0, seqA, sbuf, preA, start, split - start, 35, 100);
   }
-  static uint8_t tmp[4096];
-  uint32_t crc = 0;
-  const uint32_t base = wBlk * BLK + sizeof(RecHdr);
-  if (ok && preLen) { crc = esp_rom_crc32_le(crc, sbuf, preLen); ok = flashWrite(base, sbuf, preLen); }
-  for (uint32_t o = 0; o < body && ok; o += sizeof(tmp)) {
-    if (abortReq) { ok = false; break; }
-    uint32_t n = body - o < sizeof(tmp) ? body - o : sizeof(tmp);
-    ramCopy(start + o, tmp, n);
-    crc = esp_rom_crc32_le(crc, tmp, n);
-    ok = flashWrite(base + preLen + o, tmp, n);
-    savePct = 40 + (uint64_t)o * 59 / body;
-    if ((o & 0xFFFF) == 0) vTaskDelay(1);
-  }
-  if (ok) {
-    float bpf = frames ? (float)head / frames : 45.0f;
-    RecHdr h = {}; h.magic = RMAGIC; h.seq = nextSeq; h.len = len; h.crc = crc; h.logHz = logHz; h.frames = (uint32_t)(len / bpf);
-    h.hcrc = hdrCrc(h);
-    ok = esp_partition_write(part, wBlk * BLK, &h, sizeof(h)) == ESP_OK;   // header sau cùng
-    if (ok) {
-      if (recN == RMAX) dropRec(0);
-      recs[recN++] = Rec{wBlk, base, len, nextSeq, h.logHz, h.frames};
-      nextSeq++; wBlk = (wBlk + nb) % nBlk; savedHead = end;
-    }
-  }
+  bool ok = okA && okB, ab = abortReq;
+  if (ok) savedHead = end;
+  flashScan();                                    // đọc lại từ flash (kể cả bản ghi dở nếu bị dừng / lỗi)
   savePct = 100;
-  bool ab = abortReq;
   saving = false;
-  if (ok) msgPush(0, "Blackbox: đã lưu %u KB vào flash (%.1f s) — flash có %d chuyến%s", (unsigned)(len >> 10),
-                  (millis() - t0) / 1000.0f, recN, dropped ? " (đã xóa chuyến cũ nhất cho đủ chỗ)" : "");
-  else msgPush(ab ? 1 : 2, ab ? "Blackbox: dừng lưu flash để ARM — log vẫn trong RAM, sẽ lưu sau lần DISARM tới"
-                              : "Blackbox: lỗi ghi flash");
+  if (ok) {
+    saveDone = true;
+    msgPush(0, "Blackbox: đã lưu %u KB vào flash (%.1f s; %.0f s cuối chuyến xong sau %.1f s) — flash có %d bản ghi%s",
+            (unsigned)((lenA + lenB) >> 10), (millis() - t0) / 1000.0f, nbA ? TAIL_S : (end - start) / (bpf * (logHz ? logHz : 800)),
+            tB, recN, dropped ? " (đã xóa chuyến cũ nhất cho đủ chỗ)" : "");
+  } else msgPush(ab ? 1 : 2, ab ? "Blackbox: dừng lưu flash để ARM — phần đã ghi vẫn giữ, phần còn lại vẫn trong RAM"
+                                : "Blackbox: lỗi ghi flash — phần đã ghi vẫn giữ");
 }
 
 #ifdef BB_HOST_TEST
+void testTail(float s) { TAIL_S = s; }
 void testDoSave() { doSave(); }
 void testReboot() { head = 0; kfN = 0; frames = 0; sN = 0; savedHead = 0; logging = false; pendingSave = false; flashScan(); }
 #endif
@@ -380,6 +453,8 @@ void loop() {
 }
 
 bool busy() { return saving; }
+uint8_t savePercent() { return (uint8_t)savePct; }
+bool takeSaveDone() { bool d = saveDone; saveDone = false; return d; }
 
 #ifndef BB_HOST_TEST
 // ---------------- Hàng đợi khung từ vòng rate -> task nén ----------------
@@ -452,6 +527,7 @@ void status(Status& s) {
   s.saved = 0; s.savedSec = 0;
   for (int i = 0; i < recN; i++) { s.saved += recs[i].len; if (recs[i].logHz) s.savedSec += recs[i].frames / (float)recs[i].logHz; }
   s.flights = recN;
+  s.partial = 0; for (int i = 0; i < recN; i++) s.partial += recs[i].partial;
 }
 
 // ---------------- Tải về ----------------
@@ -480,6 +556,11 @@ size_t openDownload(int src) {
   dlHdr = "ESPBB1\n{\"fw\":\"" FW_NAME " " FW_VERSION "\",\"src\":\"";
   dlHdr += src ? "flash" : "ram";
   dlHdr += "\",\"v\":2,\"flights\":"; dlHdr += (int)(src ? recN : 0);
+  if (src) {                                      // ranh giới bản ghi: bản lưu dở bị cắt giữa khung -> web giải mã riêng từng bản
+    dlHdr += ",\"recs\":[";
+    for (int i = 0; i < recN; i++) { if (i) dlHdr += ','; dlHdr += (int)recs[i].len; }
+    dlHdr += "]";
+  }
   dlHdr += ",\"logHz\":"; dlHdr += (int)hz;
   dlHdr += ",\"fields\":[";
   for (int i = 0; i < NF; i++) {

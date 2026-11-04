@@ -150,6 +150,7 @@ struct FcData {
   float satPct = 0;             // % thời gian mixer bão hòa khi bay
   float gpsAltRel = 0; bool gpsAltValid = false;   // độ cao GPS cùng mốc với ước lượng (cho blackbox)
   float thrStick = 0;           // cần ga 0..1 (cho blackbox)
+  uint8_t disarmWhy = 0; bool disarmAir = false;   // DISARM gần nhất: 1 công tắc, 2 failsafe hết giờ, 3 failsafe trên đất, 4 va chạm, 5 chạm đất; lúc đó đang bay?
   uint8_t crashWhy = 0; uint32_t crashCount = 0;   // va chạm gần nhất: 1 va mạnh, 2 lật ngửa, 3 mất bám lệnh
   float battRemainS = -1;       // ước lượng thời gian bay còn lại tới BATT_CRIT (s), -1 = chưa biết
   float ekfPosSd = -1, ekfVelSd = -1, ekfAltSd = -1, ekfVzSd = -1;   // độ lệch chuẩn ước lượng (Kalman), -1 = tắt

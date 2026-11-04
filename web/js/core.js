@@ -68,8 +68,8 @@ function ask(title, body, yesLabel = "Đồng ý") {
     $("#mdYes").onclick = () => done(true); $("#mdNo").onclick = () => done(false);
   });
 }
-function logMsg(m, sev = 0) {
-  const t = new Date().toLocaleTimeString("vi-VN", { hour12: false });
+function logMsg(m, sev = 0, when = null) {
+  const t = (when || new Date()).toLocaleTimeString("vi-VN", { hour12: false });
   const d = document.createElement("div"); d.className = "s" + sev;
   d.innerHTML = `<span class="t">${t}</span>`; d.appendChild(document.createTextNode(m));
   const L = $("#log"); L.appendChild(d); while (L.children.length > 300) L.firstChild.remove(); L.scrollTop = L.scrollHeight;
@@ -256,9 +256,21 @@ function onMsg(m) {
       if (S.P[m.n]) { S.P[m.n].v = m.v; delete S.pend[m.n]; }
       if (!m.ok) toast("Không ghi được " + m.n + (S.T && S.T.arm ? " (đang ARM)" : ""), 1);
       refreshParamViews(); break;
-    case "info": S.info = m; renderInfo(); break;
+    case "info": S.info = m; renderInfo();
+      if (m.frec && S.frecShown !== m.frec) { S.frecShown = m.frec; logMsg(m.frec, 2); toast(m.frec, 2); if (typeof frecLoad === "function") frecLoad(); }
+      break;
+    case "msghist": {   // thông báo FC phát ra khi chưa có trang web nào kết nối (vd. lúc đang bay)
+      const now = Date.now(); let n = 0;
+      for (const [q, ago, sev, text] of m.l || []) {
+        if (q <= (S.msgQ || 0)) continue;
+        S.msgQ = q; n++;
+        logMsg(text, sev, new Date(now - ago * 1000));
+      }
+      if (n) logMsg(`(${n} thông báo phía trên là lịch sử trên FC, phát ra trước khi trang này kết nối)`, 0);
+      break;
+    }
     case "ack": if (!m.ok) toast((m.msg || "Lệnh bị từ chối") + " [" + m.cmd + "]", 1); else if (m.msg) toast(m.msg, 0); break;
-    case "msg": logMsg(m.m, m.s); if (m.s >= 1) toast(m.m, m.s); if (/^Flow hiệu chuẩn/.test(m.m)) { const e = $("#flCalRes"); e.textContent = m.m; e.className = "small " + (m.s ? "crit" : "ok"); } break;
+    case "msg": if (m.q) S.msgQ = Math.max(S.msgQ || 0, m.q); logMsg(m.m, m.s); if (m.s >= 1) toast(m.m, m.s); if (/^Flow hiệu chuẩn/.test(m.m)) { const e = $("#flCalRes"); e.textContent = m.m; e.className = "small " + (m.s ? "crit" : "ok"); } break;
     case "i2c": $("#i2cRes").textContent = "Thiết bị I2C: " + m.list; break;
     case "atune": S.at = m; renderAtune(); break;
     case "fft": S.fft = m; S.fftT = performance.now(); break;

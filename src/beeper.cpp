@@ -2,6 +2,7 @@
 #include "beeper.h"
 #include "state.h"
 #include "params.h"
+#include "blackbox.h"
 
 namespace Beeper {
 
@@ -14,6 +15,7 @@ static const uint16_t P_GPS[]     = {40, 60, 40, 60, 40, 0};
 static const uint16_t P_CRASH[]   = {900, 200, 900, 0};
 static const uint16_t P_CONFIRM[] = {60, 0};
 static const uint16_t P_ERROR[]   = {500, 150, 500, 0};
+static const uint16_t P_SAVED[]   = {60, 80, 60, 80, 300, 0};   // blackbox đã lưu xong: rút pin được
 static const uint16_t* cur = nullptr; static uint8_t step = 0; static uint32_t stepT = 0;
 
 void begin() {
@@ -40,6 +42,7 @@ void update() {
     pendingEv = 0;
     if (en) play(ev == EV_ARM ? P_ARM : ev == EV_DISARM ? P_DISARM : ev == EV_GPS_FIX ? P_GPS : ev == EV_CRASH ? P_CRASH : ev == EV_CONFIRM ? P_CONFIRM : P_ERROR);
   }
+  if (Blackbox::takeSaveDone() && en && !gFc.armed) play(P_SAVED);
   bool on = false;
   if (cur) {                                         // mẫu sự kiện được ưu tiên
     if (now - stepT >= cur[step]) { step++; stepT = now; if (!cur[step]) cur = nullptr; }
@@ -52,6 +55,7 @@ void update() {
     uint32_t ph;
     if (lost) { ph = now % 2000; on = ph < 1000; }                                      // tìm máy: kêu 1 s mỗi 2 s
     else if (gFc.armed && gFc.failsafe) { ph = now % 1000; on = ph < 100 || (ph > 200 && ph < 300) || (ph > 400 && ph < 500); }
+    else if (!gFc.armed && Blackbox::busy()) { ph = now % 1000; on = ph < 25; }       // đang lưu blackbox: tích mỗi giây — CHƯA rút pin
     else if (gBatt.crit) { ph = now % 250; on = ph < 120; }                              // pin nguy hiểm: kêu liên tục
     else if (gBatt.warn) { ph = now % 4000; on = ph < 100 || (ph > 250 && ph < 350); }   // pin yếu: 2 tiếng mỗi 4 s
   }

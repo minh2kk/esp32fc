@@ -11,6 +11,8 @@
 #include <Preferences.h>
 
 FcData gFc; BattData gBatt; CalData gCal; RcData gRc; MotorTest gMotorTest;
+#include "blackbox.h"
+namespace Blackbox { bool busy() { return false; } }
 static uint64_t nowUs = 0; uint64_t sitlNowUs() { return nowUs; }
 void msgPush(uint8_t, const char* fmt, ...) { char b[200]; va_list a; va_start(a, fmt); vsnprintf(b, sizeof(b), fmt, a); va_end(a); printf("    [msg] %s\n", b); }
 

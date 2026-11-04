@@ -712,20 +712,26 @@ void attitudeLoop(void*) {
         uint32_t limitMs = (uint32_t)((ctrl ? PRM(FS_DESC_MAXT) : PRM(FS_LAND_TIME)) * 1000);
         if (rth.active()) fsStartMs = millis();      // đang RTH: không tính giờ, chạm đất sẽ tự disarm
         if (millis() - fsStartMs > limitMs || !airborne) {
+          gFc.disarmWhy = airborne ? 2 : 3; gFc.disarmAir = airborne;
           gFc.armed = false; armSwitchSeenLow = false;
           msgPush(2, airborne ? "FAILSAFE: hết thời gian hạ — DISARM" : "FAILSAFE: DISARM");
         }
       } else {
         if (gFc.failsafe) { gFc.failsafe = false; if (armSw) msgPush(1, "Hết failsafe — trả quyền điều khiển"); }
-        if (!armSw) gFc.armed = false;
+        if (!armSw) {
+          gFc.armed = false; gFc.disarmWhy = 1; gFc.disarmAir = airborne && !gFc.landed;
+          if (gFc.disarmAir) msgPush(2, "DISARM bằng công tắc khi đang bay (cao %.1f m) — motor tắt", gFc.altCtrl);
+        }
       }
       if (gFc.armed && crashDisarm) {
+        gFc.disarmWhy = 4; gFc.disarmAir = airborne;
         gFc.armed = false; armSwitchSeenLow = false;
         msgPush(2, "VA CHẠM (%s) — tự DISARM. Gạt ARM về OFF rồi bật lại để arm.",
                 gFc.crashWhy == 1 ? "va mạnh rồi nằm im" : gFc.crashWhy == 2 ? "lật ngửa" : gFc.crashWhy == 4 ? "nằm nghiêng trên đất" : "mất bám lệnh — gãy cánh / motor?");
       }
       crashDisarm = false;
       if (gFc.armed && landDisarmReq) {
+        gFc.disarmWhy = 5; gFc.disarmAir = false;
         gFc.armed = false; armSwitchSeenLow = false;
         msgPush(1, "Phát hiện chạm đất — tự DISARM. Gạt ARM về OFF rồi bật lại để arm.");
       }
@@ -817,7 +823,8 @@ void attitudeLoop(void*) {
         gFc.crashWhy = 4; gFc.crashCount++;
         if (PRM(CRASH_DISARM) > 0.5f) crashDisarm = true;
         else msgPush(2, "Máy nằm nghiêng trên đất — CRASH_DISARM = 0 nên không tắt motor");
-      } else if (crashD.update(cc, aG, gyroMagD, tiltDeg, spErr, mode == MODE_ACRO, flying, dtWall)) {
+      } else if (crashD.update(cc, aG, gyroMagD, tiltDeg, spErr, mode == MODE_ACRO, flying, dtWall,
+                                0.25f * (gFc.motor[0] + gFc.motor[1] + gFc.motor[2] + gFc.motor[3]))) {
         gFc.crashWhy = crashD.why; gFc.crashCount++;
         if (PRM(CRASH_DISARM) > 0.5f) crashDisarm = true;
         else msgPush(2, "Phát hiện va chạm (lý do %u) — CRASH_DISARM = 0 nên không tắt motor", crashD.why);

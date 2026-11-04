@@ -539,7 +539,7 @@
 <!-- ================= BLACKBOX ================= -->
 <section class="page" id="pg-bb">
   <h2 class="pt">Blackbox</h2>
-  <p class="lead">Suốt lúc ARM, FC ghi gyro, setpoint, PID, motor, độ cao… ở tốc độ cao vào PSRAM (giữ phần mới nhất), DISARM xong tự lưu <b>phần mới</b> sang flash thành một chuyến riêng — flash giữ nhiều chuyến, chỉ xóa chuyến cũ nhất khi hết chỗ. Tải log về để xem phổ rung, đáp ứng bước và tune PID ngay trên trang này.</p>
+  <p class="lead">Suốt lúc ARM, FC ghi gyro, setpoint, PID, motor, độ cao… ở tốc độ cao vào PSRAM (giữ phần mới nhất), DISARM xong tự lưu <b>phần mới</b> sang flash (phần cuối chuyến lưu trước; LED xanh ngọc chớp + còi tích = đang lưu, 3 tiếng = xong, rút pin được) — flash giữ nhiều chuyến, chỉ xóa chuyến cũ nhất khi hết chỗ. Tải log về để xem phổ rung, đáp ứng bước và tune PID ngay trên trang này.</p>
   <div class="grid g2">
     <div class="panel"><h3>Trên FC <span class="pill" id="bbPill">—</span></h3>
       <dl class="kv"><dt>RAM (từ lúc bật nguồn)</dt><dd id="bbRam">—</dd><dt>Flash (các chuyến đã lưu)</dt><dd id="bbFlash">—</dd><dt>Tốc độ ghi</dt><dd id="bbRate">—</dd></dl>
@@ -553,6 +553,14 @@
       <div class="chips" id="bbSess" style="margin-top:8px"></div>
       <dl class="kv" id="bbSum" style="margin-top:10px"></dl>
     </div>
+  </div>
+  <div class="panel" style="margin-top:12px"><h3>Bản ghi chuyến bay nhẹ <span class="small muted">10 Hz · 20 s cuối mỗi chuyến · còn giữ khi FC khởi động lại giữa trời hoặc rút pin ngay sau khi hạ</span><button class="btn" id="frRefresh" style="margin-left:auto">Tải danh sách</button></h3>
+    <div class="chips" id="frList"><span class="small muted">Bấm "Tải danh sách". FC tạo một bản ghi mỗi lần DISARM (lưu ngay, ~30 ms) và khi khởi động lại lúc đang ARM.</span></div>
+    <dl class="kv" id="frSum" style="margin-top:10px"></dl>
+    <div class="cv" id="frCvW" style="aspect-ratio:2.4/1;margin-top:8px" hidden><canvas id="frCv"></canvas></div>
+    <div class="legend small muted" style="margin-top:4px">Pin · motor cao nhất / thấp nhất / ga · độ cao · roll / pitch. Nền đỏ: pin nguy hiểm / failsafe, cam: tự hạ cánh.</div>
+    <div id="frMsgs" class="small log" style="margin-top:8px"></div>
+    <div class="row" style="margin-top:8px"><button class="btn" id="frCsv" disabled>Lưu CSV</button></div>
   </div>
   <div id="bbView" hidden>
     <div class="panel" style="margin-top:12px" id="bbCmpP" hidden><h3>So sánh với mốc <span class="small muted" id="bbCmpName"></span><button class="btn" id="bbCmpClr" style="margin-left:auto">Bỏ mốc</button></h3>
@@ -642,5 +650,6 @@
 <script src="js/draw.js"></script>
 <script src="js/dom.js"></script>
 <script src="js/blackbox.js"></script>
+<script src="js/flightrec.js"></script>
 <script src="js/demo.js"></script>
 <script src="js/boot.js"></script>

@@ -10,14 +10,14 @@ static unsigned rs = 1;
 static float rnd() { rs = rs * 1103515245u + 12345u; return ((rs >> 8) & 0xFFFF) / 65536.0f; }
 static float randn() { float u = rnd() + 1e-6f, v = rnd(); return sqrtf(-2 * logf(u)) * cosf(6.2831853f * v); }
 
-struct Sample { float accG, gyro, tilt, spErr; bool acro; };
+struct Sample { float accG, gyro, tilt, spErr; bool acro; float mot = 0.5f; };
 typedef Sample (*Scenario)(float t);
 
 static float detect(Scenario sc, float T, float eventT, const char* name, bool expect) {
   CrashDetector cd; CrashConfig cc; const float dt = 0.002f; float hit = -1;
   for (float t = 0; t < T; t += dt) {
     Sample s = sc(t);
-    if (cd.update(cc, s.accG, s.gyro, s.tilt, s.spErr, s.acro, true, dt)) { hit = t; break; }
+    if (cd.update(cc, s.accG, s.gyro, s.tilt, s.spErr, s.acro, true, dt, s.mot)) { hit = t; break; }
   }
   bool ok = expect ? (hit >= eventT) : (hit < 0);
   if (expect) printf("  %-44s: %s, phát hiện sau %.2f s (lý do %s)\n", name, ok ? "ĐÚNG" : "SAI", hit - eventT,
@@ -101,6 +101,9 @@ int main() {
   detect([](float t) { Sample s{1 + 0.4f * randn(), fabsf(15 * randn()), 5, 10, false};
                        if (t > 2) { s.spErr = 500; s.gyro = 60; }
                        return s; }, 8, 2, "Gãy cánh: lệnh 500 dps, máy chỉ quay 60", true);
+  detect([](float t) { Sample s{1 + 0.4f * randn(), fabsf(15 * randn()), 5, 10, false};
+                       if (t > 2) { s.spErr = 400; s.gyro = 40; s.tilt = 35; s.mot = 0.97f; }   // cả 4 motor gần 100 %
+                       return s; }, 8, 0, "Pin kiệt: nghiêng không gỡ được, motor ~100% (không tắt)", false);
   detect([](float t) { Sample s{1 + 0.6f * randn(), fabsf(40 * randn()), 20, 60, true};
                        float ph = fmodf(t, 3.0f);
                        if (ph < 0.6f) { s.tilt = ph / 0.6f * 360; if (s.tilt > 180) s.tilt = 360 - s.tilt; s.gyro = 600; s.spErr = 150; }

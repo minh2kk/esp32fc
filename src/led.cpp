@@ -2,6 +2,7 @@
 #include "led.h"
 #include "state.h"
 #include "params.h"
+#include "blackbox.h"
 #include <Preferences.h>
 #include <driver/spi_master.h>
 #include <esp_heap_caps.h>
@@ -62,6 +63,7 @@ bool warning(uint32_t now, bool& on, uint8_t* c) {
   uint32_t ph;
   if (lost)                         { ph = now % 1000; on = ph < 80 || (ph >= 160 && ph < 240); rgb(c, 255, 255, 255); }   // tìm máy: chớp trắng đôi
   else if (gFc.armed && gFc.failsafe) { on = now % 250 < 125; rgb(c, 255, 0, 0); }                                         // mất sóng: đỏ chớp nhanh
+  else if (!gFc.armed && Blackbox::busy()) { on = now % 300 < 150; rgb(c, 0, 200, 255); }                                 // đang lưu blackbox: xanh ngọc chớp — chưa rút pin
   else if (gBatt.crit)              { on = now % 500 < 250; rgb(c, 255, 0, 0); }                                           // pin nguy hiểm
   else if (gCal.mode != CAL_NONE || gMotorTest.active) { on = now % 400 < 200; rgb(c, 0, 60, 255); }                       // hiệu chuẩn / thử motor
   else if (gBatt.warn)              { ph = now % 2000; on = ph < 120 || (ph >= 250 && ph < 370); rgb(c, 255, 90, 0); }     // pin yếu: cam chớp đôi

@@ -13,6 +13,7 @@
 #include "flight.h"
 #include "webgcs.h"
 #include "blackbox.h"
+#include "flightrec.h"
 #include "mtf.h"
 #include "beeper.h"
 #include "led.h"
@@ -100,6 +101,7 @@ static void systemTask(void*) {
     }
 
     mark(CpuProf::SY_I2C);
+    FlightRec::service();     // trước Blackbox: DISARM thì bản ghi nhẹ vào flash trước (~30 ms)
     Blackbox::loop();
     mark(CpuProf::SY_BLACKBOX);
     WebGcs::loop();
@@ -167,6 +169,7 @@ void setup() {
   msgQ = xQueueCreate(24, sizeof(Msg));
   paramsBegin();
   Blackbox::begin();        // cấp phát PSRAM trước WiFi
+  FlightRec::begin();       // RTC: FC vừa khởi động lại khi đang bay? -> lưu flash + báo
   Flight::begin();          // IMU (SPI + ngắt DRDY) + task bay — trên core 1
   initDone = xSemaphoreCreateBinary();
   xTaskCreatePinnedToCore(initCore0, "system", 8192, nullptr, 5, nullptr, CORE_SYSTEM);

@@ -9,8 +9,11 @@ function bbParse(buf) {
   if (magic !== "ESPBB1" || nl2 < 0) throw new Error("Không phải file blackbox ESPBB1");
   const hdr = JSON.parse(new TextDecoder().decode(u8.subarray(nl1 + 1, nl2)));
   const NF = hdr.fields.length, pred = hdr.fields.map(f => f.p), BMB = (NF + 7) >> 3;
-  let p = nl2 + 1;
-  const end = u8.length;
+  let p = nl2 + 1, end = u8.length;
+  // Log flash: ranh giới từng bản ghi (bản lưu dở do rút pin bị cắt giữa khung — không được ăn sang bản sau)
+  const segs = [];
+  if (Array.isArray(hdr.recs)) { let q = p; for (const n of hdr.recs) { segs.push([q, Math.min(q + n, u8.length)]); q += n; } }
+  else segs.push([p, u8.length]);
   const rv = () => { let r = 0, m = 1, b; do { if (p >= end) throw 0; b = u8[p++]; r += (b & 127) * m; m *= 128; } while (b & 128); return r; };
   const zz = r => { r = r >>> 0; return (r >>> 1) ^ -(r & 1); };
   const sessions = [];
@@ -22,6 +25,8 @@ function bbParse(buf) {
     for (let i = 0; i < NF; i++) cur.cols[i][cur.n] = v[i];
     cur.n++;
   };
+  for (const [s0, s1] of segs) {
+  p = s0; end = s1; cur = null; synced = false;
   try {
     while (p < end) {
       const t = u8[p++];
@@ -50,8 +55,24 @@ function bbParse(buf) {
       else synced = false;
     }
   } catch (e) { if (e !== 0) throw e; }    // khung cuối bị cắt
+  }
   sessions.forEach(s => { s.cols = s.cols.map(c => c.subarray(0, s.n)); delete s.cap; });
-  return bbPrepare({ hdr, sessions: sessions.filter(s => s.n > 20) });
+  // Nối phiên bị tách khi lưu flash (phần cuối chuyến lưu trước thành bản ghi riêng, có khung 'S' dựng lại):
+  // cùng tham số, thời gian nối tiếp (khoảng cách < 3 chu kỳ log) -> một phiên.
+  const merged = [];
+  for (const s of sessions) {
+    if (!s.n) continue;
+    const a = merged[merged.length - 1];
+    if (a && a.n > 1 && a.odr === s.odr && a.div === s.div && JSON.stringify(a.params) === JSON.stringify(s.params)) {
+      const tc = a.cols[0], per = ((tc[a.n - 1] - tc[0]) >>> 0) / (a.n - 1), gap = (s.cols[0][0] - tc[a.n - 1]) >>> 0;
+      if (gap > 0 && gap < 3 * per + 200) {
+        a.cols = a.cols.map((c, i) => { const d = new Int32Array(a.n + s.n); d.set(c); d.set(s.cols[i], a.n); return d; });
+        a.n += s.n; continue;
+      }
+    }
+    merged.push(s);
+  }
+  return bbPrepare({ hdr, sessions: merged.filter(s => s.n > 20) });
 }
 // Thêm chỉ số trường, trục thời gian (s), tần số log thực
 function bbPrepare(log) {

@@ -659,6 +659,35 @@ Sau một lần motor tắt giữa trời khi bay mission (log có "CORE 0 khôn
   Lưu ý: so sánh trên 1 chuỗi nhiễu có thể lệch nhiều. Trước khi chạy nhiều chuỗi (`SITL_SEED`), có lúc thấy Kalman tốt hơn hoặc kém hơn tùy may rủi.
 - Chưa có: ước lượng tư thế trong cùng bộ lọc (AHRS vẫn riêng), trạng thái gió, độ lệch baro theo GPS (vẫn dùng `ALT_GPS_TAU` bên ngoài), độ cao địa hình cho laser.
 
+### Blackbox không mất khi rút pin / FC khởi động lại giữa trời (04/11/2026)
+
+Lần bay 04/11 máy tắt motor (hoặc rơi đột ngột) cuối chuyến nhưng **không còn log nào**. Có hai lý do:
+- **Lưu chậm, header ghi sau cùng.** Bản cũ xóa trước toàn bộ vùng flash cần dùng rồi mới ghi; chuyến ~90 s (~6 MB) mất ~30 s. Rút pin trước đó là mất trắng.
+- **FC khởi động lại khi đang bay thì mất cả RAM.** Nguyên nhân có thể là sụt áp (brownout), treo hoặc lỗi; motor tắt, máy rơi, log trong PSRAM mất theo.
+
+Đã sửa:
+- **Blackbox lưu theo từng khối (bản ghi BBR4).**
+  - Header ghi đầu tiên; mỗi khối 64 KB chỉ được xóa ngay trước khi ghi vào nó; mỗi khối có 1 byte tiến độ. Mất điện lúc nào thì phần đã ghi tới lúc đó vẫn đọc được: web báo "bản lưu dở", giải mã từng bản ghi riêng.
+  - **12 s cuối chuyến** (đoạn có sự cố) ghi **trước**, thành bản ghi riêng, mất ~3–4 s; phần đầu ghi sau. Trang Blackbox tự nối hai phần thành một phiên.
+- **Báo trạng thái lưu.**
+  - LED chớp xanh ngọc và còi tích mỗi giây: đang lưu, **chưa rút pin**.
+  - 3 tiếng còi: lưu xong, rút pin được.
+- **Bản ghi chuyến bay nhẹ** (`src/flightrec.cpp`).
+  - Ghi 10 Hz, giữ 20 s cuối mỗi chuyến: pin V/cell, 4 motor, ga, tư thế, độ cao, vận tốc đứng, chế độ, 16 cờ an toàn, cùng 8 thông báo cuối.
+  - Nằm trong **RTC RAM** (4,8 KB): còn nguyên khi CPU khởi động lại (panic, watchdog, phần mềm; brownout còn nếu nguồn không tụt hẳn về 0), chỉ mất khi mất điện hẳn.
+  - DISARM thì lưu ngay vào flash (khối 64 KB cuối phân vùng blackbox, 8 ô, ~30 ms), **trước** khi blackbox lưu.
+  - Khởi động lại mà RTC còn bản ghi đang ARM: FC lưu flash kèm **lý do khởi động lại** (Brownout / Panic / WDT…) và tóm tắt core dump (task + địa chỉ lỗi). Web báo đỏ "FC KHỞI ĐỘNG LẠI KHI ĐANG BAY", kèm điện áp, motor và độ cao ngay trước lúc đó.
+  - Xem ở trang Blackbox → *Bản ghi chuyến bay nhẹ*: đồ thị pin, motor, độ cao, nghiêng; thông báo; gợi ý; nút lưu CSV. API: `/frec`, `/frec?seq=n`.
+  - Mất điện hẳn (RTC mất) thì vẫn báo lý do khởi động lại nếu là Brownout / Panic / WDT.
+- **Lịch sử thông báo.** FC giữ 40 thông báo cuối. Trang web kết nối sau (ví dụ sau khi hạ cánh) vẫn thấy được thông báo lúc bay: lý do DISARM, cảnh báo pin, va chạm…
+- **Ghi lý do DISARM** (`disarmWhy`): công tắc, failsafe, va chạm, chạm đất. Gạt công tắc DISARM khi đang bay thì có cảnh báo đỏ.
+- **Không tự tắt motor nhầm khi pin kiệt.** Bộ phát hiện "mất bám lệnh" (gãy cánh / kẹt cành) bỏ qua khi trung bình 4 motor > 80 %: lúc đó máy thiếu lực đẩy, tắt motor là rơi tự do. Gãy cánh thật (một motor 100 %, các motor khác thấp) vẫn phát hiện được.
+- **Kiểm chứng:**
+  - `test/bb_codec_test.cpp`: tách phần cuối; rút pin khi đang ghi phần cuối, rồi khi đang ghi phần đầu. Giải mã bằng chính trang web, khớp 100 %.
+  - `test/frec_test.cpp`: lưu khi DISARM, khởi động lại giữa trời, quay vòng 8 ô, rút pin khi đang lưu, JSON.
+  - `test/sim_safety.cpp`: kịch bản pin kiệt không bị tắt motor.
+  - SITL 14 kịch bản đạt.
+
 ## Quy trình trước chuyến bay đầu tiên
 
 Làm **không lắp cánh quạt** cho tới bước 9.

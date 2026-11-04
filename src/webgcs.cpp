@@ -11,6 +11,7 @@
 #include "sensors.h"
 #include "web_index_gz.h"
 #include "blackbox.h"
+#include "flightrec.h"
 #include <WiFi.h>
 #include "mavlink.h"
 #include "missionstore.h"
@@ -143,6 +144,23 @@ static void sendAtune(AsyncWebSocketClient* c) {
   if (n > 0 && n < (int)sizeof(b)) c->text(b, n);
 }
 
+// Lịch sử thông báo: GCS kết nối sau (vd. sau khi hạ cánh) vẫn thấy được thông báo lúc bay (lý do DISARM, cảnh báo pin...)
+static constexpr int HIST = 40;
+static struct { uint32_t ms, q; uint8_t sev; char text[128]; } hist[HIST];
+static uint32_t histSeq = 0;
+static void histAdd(uint8_t sev, const char* m) {
+  auto& h = hist[histSeq % HIST]; h.ms = millis(); h.sev = sev; h.q = ++histSeq; strlcpy(h.text, m, sizeof(h.text));
+}
+static void sendHist(AsyncWebSocketClient* c) {
+  uint32_t n = histSeq < HIST ? histSeq : HIST, now = millis();
+  JsonDocument d; d["t"] = "msghist"; JsonArray a = d["l"].to<JsonArray>();
+  for (uint32_t i = histSeq - n; i < histSeq; i++) {
+    auto& h = hist[i % HIST]; JsonArray e = a.add<JsonArray>();
+    e.add(h.q); e.add((now - h.ms) / 1000); e.add(h.sev); e.add(h.text);
+  }
+  sendJson(c, d);
+}
+
 static void sendInfo(AsyncWebSocketClient* c) {
   JsonDocument d;
   d["t"] = "info";
@@ -155,6 +173,7 @@ static void sendInfo(AsyncWebSocketClient* c) {
   d["wifiMode"] = gWifi.mode; d["ssid"] = gWifi.ssid; d["apSsid"] = gWifi.apSsid;
   d["imuEndian"] = gImu.littleEndian ? "little" : "big";
   d["drdy"] = Flight::drdyCount();
+  d["frec"] = FlightRec::alert();
   sendJson(c, d);
 }
 
@@ -314,6 +333,7 @@ static void onWsEvent(AsyncWebSocket*, AsyncWebSocketClient* c, AwsEventType typ
     sendSchema(c);
     sendInfo(c);
     sendParams(c);
+    sendHist(c);
   } else if (type == WS_EVT_DISCONNECT) {
     clRemove(c->id());
   } else if (type == WS_EVT_DATA) {
@@ -402,6 +422,15 @@ void begin() {
     AsyncWebServerResponse* res = r->beginResponse("application/octet-stream", len,
       [](uint8_t* buf, size_t maxLen, size_t index) -> size_t { return Blackbox::readDownload(buf, maxLen, index); });
     res->addHeader("Content-Disposition", src ? "attachment; filename=\"esp32fc_flash.bbl\"" : "attachment; filename=\"esp32fc_ram.bbl\"");
+    res->addHeader("Cache-Control", "no-store");
+    r->send(res);
+  });
+
+  // Bản ghi chuyến bay nhẹ: /frec (danh sách) hoặc /frec?seq=n (một bản ghi)
+  server.on("/frec", HTTP_GET, [](AsyncWebServerRequest* r) {
+    String j = r->hasParam("seq") ? FlightRec::getJson((uint32_t)r->getParam("seq")->value().toInt()) : FlightRec::listJson();
+    if (!j.length()) { r->send(404, "text/plain", "Không có"); return; }
+    AsyncWebServerResponse* res = r->beginResponse(200, "application/json", j);
     res->addHeader("Cache-Control", "no-store");
     r->send(res);
   });
@@ -574,8 +603,10 @@ void loop() {
   while (msgPop(sev, m, sizeof(m))) {
     if (Serial.availableForWrite() > 64) Serial.printf("[%c] %s\n", sev == 0 ? 'I' : sev == 1 ? 'W' : 'E', m);
     Mavlink::statusText(sev, m);
+    FlightRec::note(sev, m);
+    histAdd(sev, m);
     if (ws.count() == 0) continue;
-    JsonDocument d; d["t"] = "msg"; d["s"] = sev; d["m"] = m;
+    JsonDocument d; d["t"] = "msg"; d["s"] = sev; d["m"] = m; d["q"] = histSeq;
     sendJson(nullptr, d);
   }
 
